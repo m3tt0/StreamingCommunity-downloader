@@ -139,7 +139,46 @@ def _ids(href: str) -> tuple[int, str] | None:
     return (int(match.group(1)), match.group(2)) if match else None
 
 
+def _facts(el) -> dict:
+    """A ``<dl>`` of "<dt>Label:</dt><dd>value</dd>" pairs (the November 2026
+    site), by lower-case label without the colon, each its ``<dd>``."""
+    facts = {}
+    for dt in el.select("dt") if el is not None else []:
+        dd = dt.find_next_sibling("dd")
+        if dd is not None:
+            facts[dt.get_text(" ", strip=True).rstrip(":").strip().lower()] = dd
+    return facts
+
+
+def _text(el) -> str:
+    return el.get_text(" ", strip=True) if el is not None else ""
+
+
+def _card(el) -> dict | None:
+    """An archive card of the site rebuilt in November 2026."""
+    link = el.select_one("h3.card-title a") or el.select_one("a.card-cover")
+    ids = _ids(link.get("href") if link else "")
+    if not ids:
+        return None
+    image = el.select_one("a.card-cover img")
+    facts = _facts(el.select_one("dl.fact-list"))
+    return {
+        "id": ids[0],
+        "slug": ids[1],
+        "name": (_text(el.select_one("h3.card-title")) or link.get("title", "")).strip(),
+        "poster": image.get("src") if image else None,
+        "kind": _text(el.select_one(".card-tags .tag")) or None,
+        "status": _text(el.select_one(".card-tags .status")) or None,
+        "author": _text(facts.get("autore")) or None,
+        "genres": _links(facts.get("generi")),
+        "plot": _text(el.select_one(".archive-plot")) or None,
+        "source": SOURCE,
+    }
+
+
 def _entry(el) -> dict | None:
+    if "archive-card" in (el.get("class") or []):
+        return _card(el)
     link = el.select_one("a.thumb") or el.select_one("a.manga-title")
     ids = _ids(link.get("href") if link else "")
     if not ids:
@@ -164,9 +203,17 @@ def search(query: str, page: int = 1) -> dict:
     """One page of the archive for ``query``: sixteen titles and the page count."""
     text = _fetch("/archive", {"keyword": query, "page": page})
     soup = BeautifulSoup(text, "lxml")
-    results = [item for item in (_entry(e) for e in soup.select("div.entry")) if item]
+    cards = soup.select("div.entry") or soup.select("article.archive-card")
+    results = [item for item in (_entry(e) for e in cards) if item]
     match = _TOTAL_PAGES.search(text)
-    total = int(match.group(1)) if match else (page if results else 0)
+    if match:
+        total = int(match.group(1))
+    else:
+        # The rebuilt site prints a pager instead of a JSON page count: the
+        # highest page it links to, or this one when it links to none.
+        numbers = [int(a.get_text(strip=True)) for a in soup.select("nav.pager a.pg")
+                   if a.get_text(strip=True).isdigit()]
+        total = max([page, *numbers]) if results else 0
     return {"results": results, "page": page, "total_pages": total,
             "has_more": page < total}
 
@@ -180,6 +227,15 @@ HOME_SECTIONS = (
     ("monthly", "Manga del mese"),
     ("new", "Ultime aggiunte"),
 )
+# Other headings a section has gone by. The rebuilt site (Nov 2026) ranks the
+# day, not the month, and puts its tabs and "Vedi tutte" inside the heading,
+# so a heading matches when it is the name or starts with it.
+_HOME_ALIASES = {"monthly": ("Manga del giorno",)}
+
+
+def _is_heading(text: str, key: str, heading: str) -> bool:
+    return any(text == name or text.startswith(name + " ")
+               for name in (heading, *_HOME_ALIASES.get(key, ())))
 
 
 def _home_items(box) -> list[dict]:
@@ -194,16 +250,29 @@ def _home_items(box) -> list[dict]:
             item = items[ids[0]] = {"id": ids[0], "slug": ids[1], "name": "",
                                     "poster": None, "note": None, "source": SOURCE}
             rank = anchor.find_previous_sibling(class_="indi") or \
-                (anchor.parent.select_one(".indi") if anchor.parent else None)
+                (anchor.parent.select_one(".indi") if anchor.parent else None) or \
+                anchor.select_one(".top-rank")
             if rank and rank.get_text(strip=True).isdigit():
                 item["rank"] = int(rank.get_text(strip=True))
-        item["name"] = item["name"] or (anchor.get("title") or anchor.get_text(" ", strip=True))
         image = anchor.find("img")
+        # A ranked row's text carries its position and view count, a cover
+        # link has none: the name is whatever says only the name.
+        named = anchor.select_one(".top-name")
+        item["name"] = item["name"] or (
+            anchor.get("title") or _text(named) or (image.get("alt") if image is not None else "")
+            or anchor.get_text(" ", strip=True)).strip()
         if image is not None and not item["poster"]:
-            item["poster"] = image.get("src")
-        note = anchor.select_one(".chapter")
-        if note is not None and not item["note"]:
-            item["note"] = note.get_text(" ", strip=True)
+            src = image.get("src") or ""
+            item["poster"] = src if src.startswith("http") else None
+        if not item["note"]:
+            card = anchor.find_parent(["article", "li"])
+            note = anchor.select_one(".chapter") or (
+                card.select_one(".ch-name, .slide-chapter") if card else None)
+            if note is not None:
+                short = note.select_one(".ch-short")
+                if short is not None:          # "Capitolo"/"Cap." for two widths
+                    short.extract()
+                item["note"] = note.get_text(" ", strip=True)
     return [i for i in items.values() if i["name"]]
 
 
@@ -218,7 +287,7 @@ def home_shelves() -> list[dict]:
     shelves = []
     for key, heading in HOME_SECTIONS:
         node = next((h for h in soup.find_all(["h1", "h2", "h3", "h4"])
-                     if h.get_text(" ", strip=True) == heading), None)
+                     if _is_heading(h.get_text(" ", strip=True), key, heading)), None)
         box = node
         for _ in range(6):
             box = box.parent if box is not None else None
@@ -235,13 +304,13 @@ def _chapter(anchor, volume: int | None) -> dict | None:
     match = _CHAPTER_URL.search(anchor.get("href") or "")
     if not match:
         return None
-    span = anchor.find("span")
+    span = anchor.select_one(".ch-name") or anchor.find("span")
     label = (span or anchor).get_text(" ", strip=True)
     number = None
     if label.lower().startswith("capitolo"):
         found = _NUMBER.search(label)
         number = found.group(1) if found else None
-    date = anchor.select_one(".chap-date")
+    date = anchor.select_one(".chap-date") or anchor.select_one(".ch-date")
     return {
         "id": match.group(1),
         "label": label,
@@ -254,15 +323,22 @@ def _chapter(anchor, volume: int | None) -> dict | None:
 def _chapters(soup) -> list[dict]:
     """Every chapter, oldest first, each knowing its volume when the site does."""
     chapters: list[dict] = []
-    volumes = soup.select(".volume-element")
+    # Old site: .volume-element / .chapter a.chap. Rebuilt (Nov 2026): .volume /
+    # .ch-row a.ch. Either way, newest first.
+    links = ".chapter a.chap, .ch-row a.ch"
+    volumes = soup.select(".volume-element") or soup.select(".volume-list .volume")
     if volumes:
         for block in volumes:
             name = block.select_one(".volume-name")
             found = _NUMBER.search(name.get_text(strip=True)) if name else None
             volume = int(float(found.group(1))) if found else None
-            chapters += [c for c in (_chapter(a, volume) for a in block.select(".chapter a.chap")) if c]
+            chapters += [c for c in (_chapter(a, volume) for a in block.select(links)) if c]
+        # A chapter not yet in a volume sits outside every block.
+        loose = [a for a in soup.select(links)
+                 if not a.find_parent(class_=["volume-element", "volume"])]
+        chapters = [c for c in (_chapter(a, None) for a in loose) if c] + chapters
     else:
-        chapters = [c for c in (_chapter(a, None) for a in soup.select(".chapter a.chap")) if c]
+        chapters = [c for c in (_chapter(a, None) for a in soup.select(links)) if c]
 
     seen, ordered = set(), []
     for chapter in reversed(chapters):  # the site lists newest first
@@ -305,6 +381,8 @@ def get_manga(manga_id: int, slug: str, fresh: bool = False) -> dict:
 
 def _parse_manga(manga_id: int, slug: str) -> dict:
     soup = BeautifulSoup(_fetch(f"/manga/{manga_id}/{slug}/"), "lxml")
+    if soup.select_one(".manga-info") is not None:
+        return _parse_rebuilt(soup, manga_id, slug)
     info = soup.select_one(".info")
     if info is None:
         raise LookupError(f"Manga {manga_id} non trovato")
@@ -339,6 +417,30 @@ def _parse_manga(manga_id: int, slug: str) -> dict:
     }
 
 
+def _parse_rebuilt(soup, manga_id: int, slug: str) -> dict:
+    """The title page of the site rebuilt in November 2026."""
+    info = soup.select_one(".manga-info")
+    facts = _facts(info.select_one("dl.manga-facts"))
+    cover = soup.select_one(".manga-cover img")
+    year = _NUMBER.search(_text(facts.get("anno di uscita")))
+    return {
+        "id": manga_id,
+        "slug": slug,
+        "source": SOURCE,
+        "name": _text(info.select_one("h1.manga-title")) or slug,
+        "poster": cover.get("src") if cover else None,
+        "plot": _text(soup.select_one(".manga-plot")) or None,
+        "kind": _text(facts.get("tipo")) or None,
+        "status": _text(facts.get("stato")) or None,
+        "author": _text(facts.get("autore")) or None,
+        "artist": _text(facts.get("artista")) or None,
+        "genres": _links(info.select_one(".hero-chips")),
+        "year": year.group(1) if year else None,
+        "url": f"https://{host()}/manga/{manga_id}/{slug}/",
+        "chapters": _chapters(soup),
+    }
+
+
 def chapter_pages(manga_id: int, slug: str, chapter_id: str) -> list[str]:
     """The image URLs of one chapter, in reading order.
 
@@ -355,7 +457,9 @@ def chapter_pages(manga_id: int, slug: str, chapter_id: str) -> list[str]:
 
     allowed = _registrable(host())
     urls: list[str] = []
-    for img in sorted(soup.select("img.page-image"), key=order):
+    # Old reader: img.page-image with id="page-N". Rebuilt: img.reader-page in
+    # reading order, no id — the stable sort keeps document order for those.
+    for img in sorted(soup.select("img.page-image, img.reader-page"), key=order):
         src = (img.get("src") or img.get("data-src") or "").strip()
         parsed = urlparse(src)
         hostname = (parsed.hostname or "").lower()

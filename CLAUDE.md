@@ -65,9 +65,12 @@ request before any route runs.
   (`/archive`, 30 a page, the source's own `type` and `language=ita` filters), title
   record and related titles (`/anime/{id}-{slug}`), episodes (`/api/anime/{id}/episodes`,
   JSON, 120 a page by sequence number), player page (`props.embedUrl`), download
-- `mangaworld.py` — MangaWorld search (`/archive`, 16 per page), title page (chapters by volume,
-  behind a 10-minute cache keyed on the host), reader pages (`img.page-image`, only on the host's
-  own registrable domain), and `download_chapter()`: pages in parallel, then one `.cbz` with a
+- `mangaworld.py` — MangaWorld search (`/archive`), title page (chapters by volume,
+  behind a 10-minute cache keyed on the host), reader pages (only on the host's own registrable
+  domain). Two markups are parsed: the old site (`div.entry`, `.info`, `.volume-element`/`a.chap`,
+  `img.page-image`, `"totalPages"`) and the one rebuilt in Nov 2026 on `.me` (`article.archive-card`,
+  `.manga-info`/`dl.manga-facts`, `.volume`/`.ch-row a.ch`, `img.reader-page` in document order,
+  `nav.pager`); each parser tries one then the other. `download_chapter()`: pages in parallel, then one `.cbz` with a
   `ComicInfo.xml`, staged dot-prefixed and `os.replace`d. No FFmpeg, no languages.
 - `manga_recovery.py` — MangaWorld's domain recovery: candidates are where old domains 301 to
   (one hop, never followed) plus known hosts; reuses `domain_recovery.is_plausible()` with its own

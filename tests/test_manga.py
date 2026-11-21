@@ -2,7 +2,8 @@
 
 The HTML below is trimmed from the real pages (November 2026), keeping the
 structure the parsers read: ``div.entry`` in the archive, ``.volume-element`` and
-``a.chap`` on a title, ``img.page-image`` in the reader.
+``a.chap`` on a title, ``img.page-image`` in the reader. The site rebuilt on
+``www.mangaworld.me`` (21 Nov 2026) has its own fixtures at the end.
 """
 
 import json
@@ -708,3 +709,134 @@ def test_the_home_route_serves_the_shelves_and_survives_a_dead_source(downloader
     r = downloader.get("/api/manga/home")
     assert r.status_code == 200 and r.json()["shelves"] == []
     home.clear_cache()
+
+
+# ── The site rebuilt in November 2026 ─────────────────────────────────────────
+#
+# Trimmed from the real pages of www.mangaworld.me (21 Nov 2026). The old
+# markup above is still parsed, so a rollback of the site costs nothing.
+
+NEW_SEARCH = """<html><body><div class="wrap page">
+<article class="card archive-card">
+ <a class="card-cover" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi" title="Fullmetal Alchemist">
+  <img alt="Fullmetal Alchemist" src="https://cdn.mangaworld.me/mangas/fma.jpg"></a>
+ <div class="card-body"><div class="card-tags"><a class="tag" href="#">Manga</a><a class="status" href="#">Finito</a></div>
+ <h3 class="card-title"><a href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi">Fullmetal Alchemist</a></h3>
+ <dl class="fact-list"><div><dt>Autore:</dt><dd><a href="#">ARAKAWA Hiromu</a></dd></div>
+  <div><dt>Generi:</dt><dd><a href="#">Azione</a>, <a href="#">Avventura</a></dd></div></dl>
+ <p class="archive-plot">Due fratelli alchimisti.</p></div>
+</article>
+<nav class="pager" aria-label="Paginazione archivio">
+ <a class="pg" href="/archive?keyword=f">1</a><a class="pg" href="/archive?keyword=f&page=2">2</a>
+ <span class="pg-hide-xs"><a class="pg" href="/archive?keyword=f&page=13">13</a></span>
+ <a class="pg pg-step" href="/archive?keyword=f&page=2">Successiva</a></nav>
+</div></body></html>"""
+
+NEW_TITLE = """<html><body><main>
+<section class="manga-hero"><div class="wrap manga-hero-inner">
+ <div class="manga-cover"><img alt="x" src="https://cdn.mangaworld.me/mangas/fma.jpg"></div>
+ <div class="manga-info">
+  <h1 class="manga-title display">Fullmetal Alchemist</h1>
+  <ul class="hero-chips"><li><a href="#">Azione</a></li><li><a href="#">Fantasy</a></li></ul>
+  <dl class="fact-list manga-facts">
+   <div><dt>Autore:</dt><dd><a href="#">ARAKAWA Hiromu</a></dd></div>
+   <div><dt>Tipo:</dt><dd><a href="#">Manga</a></dd></div>
+   <div><dt>Stato:</dt><dd><a href="#">Finito</a></dd></div>
+   <div><dt>Anno di uscita:</dt><dd><a href="#">2001</a></dd></div></dl>
+ </div></div></section>
+<p class="manga-plot">Due fratelli alchimisti.</p>
+<nav class="dr-nav"><a href="https://www.mangaworld.me/archive?genre=azione">Azione</a></nav>
+<ul class="ch-list"><li class="ch-row"><a class="ch" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi/read/00000000000000000000000c">
+ <span class="ch-label"><span class="ch-name">Capitolo 109</span></span><span class="ch-date">22 Novembre 2026</span></a></li></ul>
+<div class="volume-list" data-chapters-list="">
+ <div class="volume"><div class="volume-row"><button class="volume-head"><span class="volume-name">Volume 02</span></button></div>
+  <ul class="ch-list volume-chapters">
+   <li class="ch-row"><a class="ch" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi/read/00000000000000000000000b">
+    <span class="ch-label"><span class="ch-name">Capitolo 108.5</span></span><span class="ch-date">06 Ottobre 2020</span></a>
+    <button class="ch-read" aria-label="Capitolo 108.5 letto"></button></li></ul></div>
+ <div class="volume"><div class="volume-row"><button class="volume-head"><span class="volume-name">Volume 01</span></button></div>
+  <ul class="ch-list volume-chapters">
+   <li class="ch-row"><a class="ch" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi/read/00000000000000000000000a">
+    <span class="ch-label"><span class="ch-name">Capitolo 01</span></span><span class="ch-date">06 Ottobre 2020</span></a></li></ul></div>
+</div></main></body></html>"""
+
+NEW_READER = """<html><body>
+<img src="https://cdn.mangaworld.me/mangas/fma.jpg">
+<img class="reader-page" data-reader-image src="https://cdn.mangaworld.me/chapters/fma/c/1.jpg">
+<img class="reader-page" data-reader-image src="https://cdn.mangaworld.me/chapters/fma/c/2.jpg">
+<img class="reader-page" data-reader-image src="https://cdn.mangaworld.me/chapters/fma/c/10.jpg">
+</body></html>"""
+
+NEW_HOME = """<html><body>
+<section><h2>Capitoli di tendenza</h2><div class="slides">
+ <article class="slide"><h3 class="slide-title display"><a href="https://www.mangaworld.me/manga/1708/one-piece">One Piece</a></h3>
+  <p class="slide-chapter"><span class="bar"></span>Capitolo 1199</p></article>
+ <article class="slide"><h3 class="slide-title display"><a href="https://www.mangaworld.me/manga/2278/berserk">Berserk</a></h3></article>
+ <article class="slide"><h3 class="slide-title display"><a href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi">Fullmetal Alchemist</a></h3></article>
+</div></section>
+<section><h2>Manga del giorno <button>Più letti</button></h2><ol>
+ <li><a class="top-item" href="https://www.mangaworld.me/manga/1708/one-piece"><span class="top-rank display">1</span>
+  <span class="sr-only">Posizione 1: </span><span class="top-cover"><img alt="One Piece" src="https://cdn.mangaworld.me/mangas/op.jpg"></span>
+  <span><span class="top-name">One Piece</span><span class="top-meta">Manga</span><span class="top-views"><strong>48,7 mila</strong> letture</span></span></a></li>
+ <li><a class="top-item" href="https://www.mangaworld.me/manga/2278/berserk"><span class="top-rank display">2</span><span class="top-name">Berserk</span></a></li>
+ <li><a class="top-item" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi"><span class="top-rank display">3</span><span class="top-name">Fullmetal Alchemist</span></a></li>
+</ol></section>
+<section><h2>Ultimi capitoli aggiunti</h2><div class="grid">
+ <article class="card"><a class="card-cover" href="https://www.mangaworld.me/manga/4910/cultivator"><img alt="Cultivator" src="https://cdn.mangaworld.me/mangas/c.jpg"></a>
+  <h3 class="card-title"><a href="https://www.mangaworld.me/manga/4910/cultivator">Cultivator</a></h3>
+  <ul class="ch-list"><li><a class="ch" href="https://www.mangaworld.me/manga/4910/cultivator/read/00000000000000000000000d?style=list">
+   <span class="ch-label"><span class="ch-name"><span class="ch-long">Capitolo</span><span class="ch-short">Cap.</span> 18</span></span></a></li></ul></article>
+ <article class="card"><a class="card-cover" href="https://www.mangaworld.me/manga/1/a"><img alt="A" src="/thumbs/card/a.jpg"></a></article>
+ <article class="card"><a class="card-cover" href="https://www.mangaworld.me/manga/2/b"><img alt="B" src="https://cdn.mangaworld.me/mangas/b.jpg"></a></article>
+</div></section>
+</body></html>"""
+
+
+@pytest.fixture
+def rebuilt(monkeypatch):
+    pages = {"/archive": NEW_SEARCH, "/manga/941/hagane-no-renkinjutsushi/": NEW_TITLE, "/": NEW_HOME}
+
+    def fetch(path, params=None):
+        return NEW_READER if "/read/" in path else pages[path]
+
+    monkeypatch.setattr(mangaworld, "_fetch", fetch)
+    monkeypatch.setattr(mangaworld, "host", lambda: "www.mangaworld.me")
+
+
+def test_rebuilt_search_reads_cards_and_the_pager(rebuilt):
+    result = mangaworld.search("fullmetal")
+    assert result["total_pages"] == 13 and result["has_more"] is True
+    [fma] = result["results"]
+    assert (fma["id"], fma["slug"], fma["name"]) == (941, "hagane-no-renkinjutsushi", "Fullmetal Alchemist")
+    assert fma["author"] == "ARAKAWA Hiromu" and fma["genres"] == ["Azione", "Avventura"]
+    assert (fma["kind"], fma["status"]) == ("Manga", "Finito")
+    assert fma["poster"].endswith("fma.jpg") and fma["plot"] == "Due fratelli alchimisti."
+
+
+def test_rebuilt_title_page_reads_facts_and_volumes(rebuilt):
+    t = mangaworld.get_manga(941, "hagane-no-renkinjutsushi")
+    assert t["name"] == "Fullmetal Alchemist" and t["year"] == "2001"
+    assert (t["author"], t["kind"], t["status"]) == ("ARAKAWA Hiromu", "Manga", "Finito")
+    # The hero's chips, not the site menu's genre list.
+    assert t["genres"] == ["Azione", "Fantasy"]
+    assert t["plot"] == "Due fratelli alchimisti."
+    # Oldest first; the chapter not yet in a volume is kept, as the newest.
+    assert [(c["number"], c["volume"]) for c in t["chapters"]] == [("01", 1), ("108.5", 2), ("109", None)]
+    assert t["chapters"][1]["date"] == "06 Ottobre 2020"
+
+
+def test_rebuilt_reader_pages_are_in_document_order(rebuilt):
+    pages = mangaworld.chapter_pages(941, "hagane-no-renkinjutsushi", "00000000000000000000000a")
+    assert [p.rsplit("/", 1)[1] for p in pages] == ["1.jpg", "2.jpg", "10.jpg"]
+
+
+def test_rebuilt_front_page_sections_become_shelves(rebuilt):
+    shelves = {s["key"]: s for s in mangaworld.home_shelves()}
+    assert set(shelves) == {"trending", "monthly", "latest"}
+    assert shelves["trending"]["items"][0]["note"] == "Capitolo 1199"
+    # A ranked row is named by its name, not its "Posizione 1: … letture" text.
+    assert [(i["name"], i.get("rank")) for i in shelves["monthly"]["items"]] == [
+        ("One Piece", 1), ("Berserk", 2), ("Fullmetal Alchemist", 3)]
+    latest = shelves["latest"]["items"]
+    assert latest[0]["note"] == "Capitolo 18"       # the long label, not "CapitoloCap."
+    assert latest[1]["poster"] is None              # a site-relative thumbnail is not a URL

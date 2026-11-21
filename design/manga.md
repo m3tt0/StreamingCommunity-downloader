@@ -82,3 +82,25 @@ certificate (measured: Wind Tre, `securityenforcementservice.windtre.it`). Reque
 more without verification — sending nothing — only to read the issuer, and names it. The fix it
 suggests is a different network path (VPN, `HTTPS_PROXY`/`ALL_PROXY`, `socks5h://` supported by
 PySocks); turning verification off is never an option.
+
+## The rebuilt site (21 Nov 2026)
+
+MangaWorld moved to `www.mangaworld.me` and rebuilt every page. The panel's domain recovery
+followed the move, but the parsers found nothing: search returned no results, every title answered
+"Manga N non trovato", the reader no pages, the home two shelves of four. Nothing about the data
+changed — same numeric ids and slugs, same 24-hex chapter ids, same `/read/{id}/1?style=list` reader
+with every page on one screen, images still on `cdn.<same registrable domain>` — only the markup:
+
+| | old | rebuilt |
+|---|---|---|
+| search result | `div.entry` | `article.archive-card` (`dl.fact-list` of `dt`/`dd`) |
+| page count | `"totalPages":N` in a script | `nav.pager a.pg` (highest number) |
+| title | `.info`, `.meta-data` spans | `.manga-info`, `dl.manga-facts`, `.hero-chips`, `.manga-plot` |
+| chapters | `.volume-element` / `.chapter a.chap` | `.volume-list .volume` / `.ch-row a.ch` |
+| reader | `img.page-image` with `id="page-N"` | `img.reader-page`, document order |
+| home | `Manga del mese` | `Manga del giorno` (tabs inside the heading) |
+
+Both markups are parsed, each parser trying one then the other, so a rollback of the site costs
+nothing. A chapter outside every volume (the newest, not yet collected) is kept as a loose chapter.
+Checked live: One Piece (1201 chapters, 116 volumes), Fullmetal Alchemist 108.5 downloaded as a
+16-page CBZ with ComicInfo.
