@@ -9,8 +9,10 @@
 </p>
 
 > **This is a fork** of [EdoardoFiore/StreamingCommunity-downloader](https://github.com/EdoardoFiore/StreamingCommunity-downloader).
-> It adds a **Manga** section (Italian scans from MangaWorld, filed for Komga/Kavita) and clearer
-> network errors. Everything else is upstream's; see [What this fork adds](#what-this-fork-adds).
+> It adds a **Manga** section (Italian scans from MangaWorld, filed for Komga/Kavita), an
+> **in-browser preview** of films, episodes and anime before downloading, and clearer network
+> errors. Everything else is upstream's — currently in sync with **upstream v2.9.0** (AnimeUnity's
+> rebuilt site); see [What this fork adds](#what-this-fork-adds).
 
 ---
 
@@ -115,6 +117,9 @@
 - **Manga in Italian from MangaWorld**: browse the source's own front page or search, pick chapters
   or whole volumes, and get one `.cbz`/`.zip`/`.pdf` per chapter or per volume with its metadata,
   ready for Komga or Kavita
+- **Preview before downloading**: watch a few minutes of a film, episode or anime in the browser,
+  in the exact quality a download would take — played straight from the video host, so the
+  server barely notices
 - **Recovers the source domain on its own** when it rotates: finds the new one, verifies it,
   and proposes it for one click
 - **Plot, genres, rating, artwork and trailers** on the title page — no API key required
@@ -149,6 +154,7 @@
 | **Download as a book** | Each chapter, or each whole volume, becomes one `.cbz`, `.zip` or `.pdf` with a `ComicInfo.xml`, in a *Manga* library of its own. Chosen in Settings, overridable per download. |
 | **Komga-friendly layout** | One folder per series, zero-padded file names, `ComicInfo` numbers and volumes. A volume download replaces the chapter files it now contains. |
 | **MangaWorld domain recovery** | Like the StreamingCommunity one: finds the new domain through the 301s of old ones, verifies it, and *proposes* it (banner on the Manga page). |
+| **Preview before downloading** | A ▶ button on films and on every episode (series and anime) opens a player with the rendition a download would take — same variant, same audio tracks, real decoded size and measured bitrate shown. A preview is a 5- or 10-minute window (or the whole title), movable to 10/25/50/75%. The browser plays the video host directly; the panel relays only if the browser cannot reach it. See below. |
 | **Readable network errors** | A certificate that fails verification is explained — typically an Italian ISP block (AGCOM) answering in the site's place — with the fix: a VPN, or `HTTPS_PROXY`/`ALL_PROXY` (SOCKS supported). Verification is never turned off. |
 | **Cleanups** | Library kinds defined once (`config.LIBRARY_TYPES`), settings errors show the server's message, dead follow-button code removed, broken CSS block removed. |
 
@@ -157,12 +163,40 @@ that keeps JPEG pages byte for byte), `app/core/manga_recovery.py`, `app/core/ne
 `app/routers/manga.py`, `app/static/page-manga.js`, `tests/test_manga.py`. Design notes:
 [`design/manga.md`](design/manga.md).
 
+Preview: `app/core/preview.py`, `app/routers/preview.py`, `app/static/page-preview.js`,
+`tests/test_preview.py`, hls.js 1.5.20 vendored under `app/static/vendor/`. Design notes and
+Raspberry Pi measurements: [`design/preview.md`](design/preview.md).
+
 New dependencies: `Pillow` (PDF output only) and `PySocks` (`socks5h://` proxies).
+
+**Keeping in sync with upstream.** The fork's `main` is upstream's history plus the commits above;
+upstream releases are merged in, never rebased. With an `upstream` remote
+(`git remote add upstream https://github.com/EdoardoFiore/StreamingCommunity-downloader.git`):
+`git fetch upstream --tags && git merge vX.Y.Z`, then run the tests. Last merged: **v2.9.0**.
 
 **Updating a fork install.** The *new version* badge and the update button follow upstream's
 releases and images (`app/updates.py`, `docker-compose.template.yml`). Installing an upstream image
 removes the manga section: build this fork's image yourself (`docker build -t sc-panel .`) and point
 the compose file at it, or run it from source.
+
+### Using the preview
+
+On a title page, **Anteprima** (films) or the ▶ next to an episode opens the player. Under the
+video:
+
+- **Durata** — *5 min*, *10 min* (default) or *Intero*. A short preview is cut by the panel, so the
+  player downloads nothing past its end; the choice is remembered by the browser.
+- **Vai a** — *Inizio*, *10%*, *25%*, *50%*, *75%*: with a short preview this opens a new window
+  from that point (useful to judge a dark scene halfway through), with *Intero* it seeks.
+- The badges show the declared variant, the real decoded size (a 2.40:1 film is 1280×534 under a
+  "720p" label), codec, declared and measured bitrate, and the audio track selector.
+- For anime the version previewed is the language picked on the page (ITA or the original).
+
+Measured on a Raspberry Pi 4: about 0.01 s of panel CPU per minute watched, because the browser
+fetches and decrypts the segments itself. The video host answers each segment in about a second
+whatever its size, so the first frame takes a few seconds and so does each jump; the player keeps
+90–120 s buffered to ride out the host's hiccups. Nothing is saved to disk. A preview session lasts
+30 minutes.
 
 ### Using the Manga section
 

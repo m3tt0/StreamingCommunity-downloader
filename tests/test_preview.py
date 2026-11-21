@@ -322,7 +322,23 @@ def test_episode_and_anime_need_an_episode_id(client, admin_credentials, upstrea
 
     assert client.post("/api/preview", json={"kind": "episode", "id": 1}, headers=h).status_code == 422
     assert client.post("/api/preview", json={"kind": "anime"}, headers=h).status_code == 422
-    assert client.post("/api/preview", json={"kind": "anime", "episode_id": 5}, headers=h).status_code == 200
+    # AnimeUnity addresses a video under its title: both ids, or nothing.
+    assert client.post("/api/preview", json={"kind": "anime", "episode_id": 5}, headers=h).status_code == 422
+    assert client.post("/api/preview", json={"kind": "anime", "id": 12, "episode_id": 5},
+                       headers=h).status_code == 200
+
+
+def test_an_anime_preview_resolves_the_video_under_its_title(monkeypatch):
+    from app.core import animeunity
+
+    seen = []
+    monkeypatch.setattr(animeunity, "_get_embed_content",
+                        lambda anime_id, video_id: seen.append((anime_id, video_id)) or ("s", "https://vixcloud.test/embed/9"))
+    monkeypatch.setattr(preview, "_parse_content", lambda *a: ({}, {}))
+    monkeypatch.setattr(preview, "_get_m3u8_url", lambda *a: MASTER_URL)
+
+    assert preview._resolve("anime", 12, 345, "example.test") == (MASTER_URL, "https://vixcloud.test/embed/9")
+    assert seen == [(12, 345)]
 
 
 def test_another_users_session_is_not_found(client, admin_credentials, upstream):

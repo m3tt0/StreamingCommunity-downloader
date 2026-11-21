@@ -148,7 +148,10 @@ def _resolve(kind: str, title_id: int | None, episode_id: int | None, domain: st
     if kind == "anime":
         from app.core import animeunity
 
-        embed, url_embed = animeunity._get_embed_content(episode_id)
+        # AnimeUnity 2.9: a video is addressed under its title, and the page
+        # refuses one that is not that title's. ``episode_id`` is the video id —
+        # one per language, the client picks the version being judged.
+        embed, url_embed = animeunity._get_embed_content(title_id, episode_id)
         video, params = _parse_content(embed, url_embed)
         return _get_m3u8_url(video, params), url_embed
     raise PreviewError(f"Tipo non valido: {kind}")

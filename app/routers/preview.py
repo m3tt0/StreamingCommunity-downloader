@@ -40,9 +40,10 @@ MINUTES = Query(0, ge=0, le=preview.MAX_WINDOW_MINUTES)
 
 class PreviewRequest(BaseModel):
     kind: Literal["movie", "episode", "anime"]
-    # movie: the film id. episode: the series id. anime: unused.
+    # movie: the film id. episode: the series id. anime: the AnimeUnity title id.
     id: int | None = Field(default=None, ge=1)
-    # episode: the StreamingCommunity episode id. anime: the AnimeUnity one.
+    # episode: the StreamingCommunity episode id. anime: the AnimeUnity *video*
+    # id — an episode has one video per language.
     episode_id: int | None = Field(default=None, ge=1)
 
 
@@ -59,7 +60,7 @@ def _session(request: Request, sid: str) -> preview.PreviewSession:
 
 @router.post("")
 async def open_preview(body: PreviewRequest, request: Request):
-    if body.kind in ("movie", "episode") and not body.id:
+    if not body.id:
         raise HTTPException(status_code=422, detail="id obbligatorio")
     if body.kind in ("episode", "anime") and not body.episode_id:
         raise HTTPException(status_code=422, detail="episode_id obbligatorio")

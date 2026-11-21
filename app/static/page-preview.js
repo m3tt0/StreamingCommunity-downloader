@@ -84,7 +84,15 @@ function previewEpisode(index) {
   const ep = _tp?.episodes?.[index];
   if (!ep) return;
   if (_tp.type === 'anime') {
-    openPreview({ kind: 'anime', episode_id: ep.id }, `${_tp.name} — E${ep.n}`);
+    // One video per language: preview the version picked on the page, the one
+    // a download would take, else whichever the episode has.
+    const videos = ep.videos || [];
+    const lang = typeof _tpAnimeLang === 'function' ? _tpAnimeLang() : null;
+    const video = videos.find(v => v.language === lang) || videos.find(v => v.language === 'ita') || videos[0];
+    if (!video) return;
+    const animeId = parseInt(String(_tp.id), 10);
+    openPreview({ kind: 'anime', id: animeId, episode_id: video.id },
+                `${_tp.name} — E${ep.n}${videos.length > 1 ? ` (${String(video.language).toUpperCase()})` : ''}`);
   } else {
     openPreview({ kind: 'episode', id: _tp.id, episode_id: ep.id },
                 `${_tp.name} — S${String(_tp.season).padStart(2, '0')}E${String(ep.n).padStart(2, '0')}`);
