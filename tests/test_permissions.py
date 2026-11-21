@@ -35,6 +35,12 @@ def _no_outbound_source(monkeypatch):
     monkeypatch.setattr(animeunity, "search", lambda *a, **kw: [])
     monkeypatch.setattr(home, "shelves", lambda *a, **kw: [])
 
+    from app.core import preview
+
+    def _no_stream(*a, **kw):
+        raise preview.PreviewError("offline")
+    monkeypatch.setattr(preview, "open_session", _no_stream)
+
 
 # ── Endpoint coverage ──────────────────────────────────────────────────────────
 #
@@ -80,6 +86,10 @@ CASES = [
     ((Permission.MANAGE_SETTINGS,), "GET", "/api/mcp/status", None),
     ((Permission.MANAGE_SETTINGS,), "POST", "/api/mcp/token", None),
     ((Permission.MANAGE_SETTINGS,), "DELETE", "/api/mcp/token", None),
+    ((Permission.REQUEST, Permission.DOWNLOAD), "POST", "/api/preview",
+     {"kind": "movie", "id": 1}),
+    ((Permission.REQUEST, Permission.DOWNLOAD), "GET",
+     "/api/preview/does-not-exist-0000/master.m3u8", None),
 ]
 
 

@@ -16,6 +16,7 @@ name is what keeps a browser from pairing a new stylesheet with an old font.
 |---|---|---|---|
 | `tabler-1.4.0/` | 1.4.0 | `https://cdn.jsdelivr.net/npm/@tabler/core@1.4.0/dist/{css/tabler.min.css,js/tabler.min.js}` | MIT |
 | `tabler-icons-3.19.0/` | 3.19.0 | `https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css` + `dist/fonts/` | MIT |
+| `hls.js-1.5.20/` | 1.5.20 | `https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js` + `LICENSE` | Apache-2.0 |
 | `fonts/` | — | `https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Karla:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&display=swap` | SIL Open Font License 1.1 |
 
 ## The two edits

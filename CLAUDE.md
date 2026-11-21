@@ -70,6 +70,10 @@ request before any route runs.
 - `manga_recovery.py` — MangaWorld's domain recovery: candidates are where old domains 301 to
   (one hop, never followed) plus known hosts; reuses `domain_recovery.is_plausible()` with its own
   `NAME_PATTERN`, verifies `og:site_name` with redirects off, proposes unless `domain_auto_apply`.
+- `preview.py` — in-browser preview sessions (`POST /api/preview`, `routers/preview.py`, UI in
+  `static/page-preview.js` with vendored hls.js): one master naming only the variant a download
+  takes plus its audio, played straight from the video host, or relayed by the panel as a fallback;
+  the panel serves the media playlists (read at open), cut to a window — 10 minutes by default
 - `m3u8.py` — `M3U8_Parser`, `M3U8_Segments`, `M3U8_Downloader`, `Decryption`, `download_m3u8()`
 - `paths.py` — destination paths (`film_path`, `episode_path`, `anime_path`). The request system's library check goes through these, so a change here changes both. Names come from `naming.py`; the optional `templates=` argument is what lets the library check ask for the *legacy* layout.
 - `headers.py` — user-agent rotation, `sanitize_filename`
@@ -411,6 +415,17 @@ anything under a mounted static directory is readable by unauthenticated visitor
   that would kill the process running the command. Its Compose and the host's can disagree on the
   `com.docker.compose.image` label (measured: v5.6.1 against v2.39), so the other one recreates
   `web` once on the same image; that is why it compares image ids and skips `up` when they match.
+- **A preview is played by the browser, not by the panel, and the relay never takes a URL.**
+  Measured on the Pi (`design/preview.md`): a server-side clip costs 1.62 s of CPU per minute of
+  film, a decrypting relay 0.75 s, a pass-through relay 0.52 s, the browser reading the host
+  directly 0.01 s — the host sends `Access-Control-Allow-Origin: *` and checks no referer. So the
+  default is direct, and `?via=panel` (hls.js falls back to it on a fatal network error, for a
+  browser behind an ISP block the panel gets round) relays segments **still encrypted**, each
+  holding a `segment_budget()` slot. The client addresses upstream URLs only by index into
+  lists the session read from the host's playlists; the key URL is pinned to `_KEY_HOSTS`.
+  Sessions are in memory, owned by the user who opened them, 30 minutes, at most 32. The master
+  offers a single variant on purpose: hls.js would otherwise judge the picture by the 480p a
+  download never takes. Nothing is transcoded, for the same reason the downloads never are.
 - Blocking work goes through `asyncio.to_thread` (routers) or the job pool. Notification channels
   are the exception by design: every caller of `notify()` is already off the loop.
 

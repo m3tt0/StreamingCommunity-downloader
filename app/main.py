@@ -27,7 +27,7 @@ from app.mcp import server as mcp_http
 from app.routers import (
     domain, search, home, tv, downloads, progress, files, images, anime, manga, notification_channels,
     metadata as metadata_router, download_hooks, library as library_router, mcp as mcp_router,
-    updates as updates_router,
+    updates as updates_router, preview as preview_router,
 )
 
 logging.basicConfig(
@@ -183,6 +183,7 @@ app.include_router(files.router)
 app.include_router(images.router)
 app.include_router(anime.router)
 app.include_router(manga.router)
+app.include_router(preview_router.router)
 
 
 @app.get("/", response_class=HTMLResponse)

@@ -222,3 +222,25 @@
     </div>
   </div>
 </div>
+
+<!-- ── Preview player ───────────────────────────────────────────────
+     Filled by page-preview.js. The <video> is created per opening and torn
+     down on close, so nothing keeps fetching segments behind a hidden modal. -->
+<div class="modal modal-blur fade" id="preview-modal" tabindex="-1" style="display:none" aria-hidden="true">
+  <div class="modal-dialog modal-dialog-centered modal-xl">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="ti ti-player-play me-2"></i><span id="pv-title">Anteprima</span></h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body pv-body">
+        <div class="pv-stage" id="pv-stage"></div>
+        <div class="pv-bar">
+          <div class="pv-quality" id="pv-quality"></div>
+          <div class="pv-jumps" id="pv-jumps"></div>
+        </div>
+        <div class="pv-note" id="pv-note"></div>
+      </div>
+    </div>
+  </div>
+</div>

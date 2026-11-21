@@ -380,8 +380,16 @@ function _tpRenderCta() {
       <i class="ti ${icon} me-1"></i>${label}
     </button>`;
 
+  // A film has one stream to look at; series and anime put the button on
+  // each episode row instead (page-preview.js).
+  const preview = _tp.type === 'movie' ? `
+    <button class="btn btn-outline-secondary" data-action="pv:film" title="Guarda qualche minuto prima di scaricare">
+      <i class="ti ti-player-play me-1"></i>Anteprima
+    </button>` : '';
+
   document.getElementById('th-cta').innerHTML = `
     ${sched}
+    ${preview}
     ${primary}
     <!-- Left bare: _renderFollowButton owns this button's class and label,
          and rewriting them here would fight it. -->
@@ -574,6 +582,10 @@ function _tpRenderEpisodes() {
           ${plot}
         </div>
         ${dur}${owned}
+        <button class="th-icon-btn th-ep-preview" data-action="pv:episode" data-index="${i}"
+                title="Anteprima" aria-label="Anteprima dell'episodio ${escapeHtml(String(ep.n))}">
+          <i class="ti ti-player-play"></i>
+        </button>
         <button class="btn btn-sm ${wants ? 'btn-outline-primary' : 'btn-primary'}"
                 data-action="tp:episode" data-index="${i}">
           <i class="ti ${wants ? 'ti-send' : 'ti-download'} me-1"></i>${wants ? 'Richiedi' : 'Scarica'}
