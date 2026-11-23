@@ -79,6 +79,39 @@ async def title(manga_id: int, slug: str = Path(..., pattern=mangaworld.SLUG_PAT
             "default_group": mangaworld.configured_group()}
 
 
+@router.post("/title/{manga_id}/{slug}/covers", dependencies=CAN_DOWNLOAD)
+async def complete_covers(manga_id: int, slug: str = Path(..., pattern=mangaworld.SLUG_PATTERN)):
+    """Save the covers a series already in the library is missing.
+
+    DOWNLOAD, like the downloads that would have saved them: it writes into
+    the library, from the source, and decides nothing else. Never overwrites.
+    """
+    manga = await _read(mangaworld.get_manga, manga_id, slug)
+    result = await asyncio.to_thread(mangaworld.complete_covers,
+                                     _get_library_path("manga"), manga)
+    if not result["books"]:
+        raise HTTPException(status_code=409, detail="Nessun file di questa serie in libreria")
+    return result
+
+
+@router.post("/title/{manga_id}/{slug}/bookmarks", dependencies=CAN_DOWNLOAD)
+async def complete_bookmarks(manga_id: int,
+                             slug: str = Path(..., pattern=mangaworld.SLUG_PATTERN)):
+    """Add the chapter bookmarks (ComicInfo <Pages>) the series' volumes lack.
+
+    Rewrites only ComicInfo.xml inside CBZ/ZIP volumes already in the library,
+    without downloading a page; a volume whose contents do not match its
+    manifest is skipped, never guessed at. DOWNLOAD, as for the covers.
+    """
+    manga = await _read(mangaworld.get_manga, manga_id, slug)
+    result = await asyncio.to_thread(mangaworld.complete_bookmarks,
+                                     _get_library_path("manga"), manga)
+    if not result["volumes"]:
+        raise HTTPException(status_code=409,
+                            detail="Nessun volume CBZ/ZIP di questa serie in libreria")
+    return result
+
+
 class MangaDownloadRequest(BaseModel):
     """Which chapters of what. Never a name or a path: those come from the source.
 

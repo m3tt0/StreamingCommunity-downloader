@@ -207,13 +207,16 @@ def _check_size(count: int, skipped: int = 0):
         )
 
 
-def _run_batch(kind: str, label: str, user_id: int | None, submits: list) -> dict:
+def _run_batch(kind: str, label: str, user_id: int | None, submits: list,
+               batch_id: str | None = None) -> dict:
     """Register the batch, then submit. Never the other way round.
 
     A job can fail in the instant it is created, and a result arriving before
-    its batch exists would be counted against nothing.
+    its batch exists would be counted against nothing. ``batch_id`` is for a
+    caller that has to record the batch before its first job can finish (the
+    SenpaiReader requests); by default a new one.
     """
-    batch_id = uuid.uuid4().hex
+    batch_id = batch_id or uuid.uuid4().hex
     downloads_notify.register(batch_id, kind=kind, label=label,
                               expected=len(submits), user_id=user_id)
     job_ids = []

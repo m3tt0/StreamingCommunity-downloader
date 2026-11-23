@@ -29,6 +29,7 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
 import requests
@@ -320,18 +321,57 @@ def _chapter(anchor, volume: int | None) -> dict | None:
     }
 
 
+def _volume_blocks(soup) -> list:
+    # Old site: .volume-element. Rebuilt (Nov 2026): .volume-list .volume.
+    return soup.select(".volume-element") or soup.select(".volume-list .volume")
+
+
+def _volume_number(block) -> int | None:
+    name = block.select_one(".volume-name")
+    found = _NUMBER.search(name.get_text(strip=True)) if name else None
+    return int(float(found.group(1))) if found else None
+
+
+def _volume_cover(block) -> str | None:
+    """The full-size cover a volume block points at, or None.
+
+    Rebuilt site: ``img[data-cover]`` in the volume's head (its ``src`` is a
+    site-relative 30-pixel thumbnail, not the cover). Old site: an icon whose
+    ``data-volume-image`` holds an ``<img>`` as markup, shown on hover.
+    """
+    image = block.select_one("img[data-cover]")
+    if image is not None:
+        return (image.get("data-cover") or "").strip() or None
+    icon = block.select_one("[data-volume-image]")
+    if icon is None:
+        return None
+    # The attribute is markup already unescaped once by the parser; parsed
+    # again as markup, not unescaped again.
+    inner = BeautifulSoup(icon.get("data-volume-image") or "", "lxml").find("img")
+    return ((inner.get("src") or "").strip() or None) if inner is not None else None
+
+
+def _volume_covers(soup) -> dict[int, str]:
+    """Each volume's cover URL, by volume number. A volume the site has no
+    cover for yet (the newest, usually) is simply absent."""
+    covers: dict[int, str] = {}
+    for block in _volume_blocks(soup):
+        number, url = _volume_number(block), _volume_cover(block)
+        if number is not None and url:
+            covers.setdefault(number, url)
+    return covers
+
+
 def _chapters(soup) -> list[dict]:
     """Every chapter, oldest first, each knowing its volume when the site does."""
     chapters: list[dict] = []
     # Old site: .volume-element / .chapter a.chap. Rebuilt (Nov 2026): .volume /
     # .ch-row a.ch. Either way, newest first.
     links = ".chapter a.chap, .ch-row a.ch"
-    volumes = soup.select(".volume-element") or soup.select(".volume-list .volume")
+    volumes = _volume_blocks(soup)
     if volumes:
         for block in volumes:
-            name = block.select_one(".volume-name")
-            found = _NUMBER.search(name.get_text(strip=True)) if name else None
-            volume = int(float(found.group(1))) if found else None
+            volume = _volume_number(block)
             chapters += [c for c in (_chapter(a, volume) for a in block.select(links)) if c]
         # A chapter not yet in a volume sits outside every block.
         loose = [a for a in soup.select(links)
@@ -414,6 +454,7 @@ def _parse_manga(manga_id: int, slug: str) -> dict:
         "year": year.group(1) if year else None,
         "url": f"https://{host()}/manga/{manga_id}/{slug}/",
         "chapters": _chapters(soup),
+        "volume_covers": _volume_covers(soup),
     }
 
 
@@ -438,7 +479,18 @@ def _parse_rebuilt(soup, manga_id: int, slug: str) -> dict:
         "year": year.group(1) if year else None,
         "url": f"https://{host()}/manga/{manga_id}/{slug}/",
         "chapters": _chapters(soup),
+        "volume_covers": _volume_covers(soup),
     }
+
+
+def _on_source(url: str) -> bool:
+    """Whether an image URL is https on the source's own registrable domain:
+    the only images the panel fetches, since every URL comes from a page we do
+    not control."""
+    parsed = urlparse(url)
+    hostname = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and bool(hostname) and \
+        _registrable(hostname) == _registrable(host())
 
 
 def chapter_pages(manga_id: int, slug: str, chapter_id: str) -> list[str]:
@@ -455,21 +507,100 @@ def chapter_pages(manga_id: int, slug: str, chapter_id: str) -> list[str]:
         found = _NUMBER.search(img.get("id") or "")
         return float(found.group(1)) if found else 0.0
 
-    allowed = _registrable(host())
     urls: list[str] = []
     # Old reader: img.page-image with id="page-N". Rebuilt: img.reader-page in
     # reading order, no id — the stable sort keeps document order for those.
     for img in sorted(soup.select("img.page-image, img.reader-page"), key=order):
         src = (img.get("src") or img.get("data-src") or "").strip()
-        parsed = urlparse(src)
-        hostname = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or _registrable(hostname) != allowed:
+        if not _on_source(src):
+            hostname = (urlparse(src).hostname or "").lower()
             raise RuntimeError(f"Pagina su un host inatteso: {hostname or src[:80]}")
         if src not in urls:
             urls.append(src)
     if not urls:
         raise RuntimeError("Il capitolo non ha pagine")
     return urls
+
+
+# ── Size estimate ─────────────────────────────────────────────────────────────
+#
+# How much a whole series would take, before deciding to download it. Measured,
+# not guessed: a few chapters spread over the series (start, middle, end — page
+# counts and image sizes drift as a series goes on), a few pages of each. One
+# request at a time, the gentlest the panel ever is with the source, and under a
+# deadline: an estimate is a nicety and must never hold an approval up.
+
+SIZE_SAMPLES = 5
+SIZE_PAGES_PER_SAMPLE = 3
+SIZE_DEADLINE = 60.0
+
+
+def _spread(items: list, count: int) -> list:
+    """``count`` items evenly spaced over ``items``, first and last included."""
+    if len(items) <= count:
+        return list(items)
+    if count == 1:
+        return [items[0]]
+    return [items[round(i * (len(items) - 1) / (count - 1))] for i in range(count)]
+
+
+def _image_size(session: requests.Session, url: str) -> int | None:
+    """An image's size: Content-Length from a HEAD, or the body of a GET when
+    the CDN gives none. Redirects are not followed — they could leave the host
+    the URL was checked against."""
+    try:
+        r = session.head(url, timeout=TIMEOUT, allow_redirects=False)
+        length = r.headers.get("content-length", "")
+        if r.status_code == 200 and length.isdigit() and int(length) > 0:
+            return int(length)
+        r = session.get(url, timeout=TIMEOUT, allow_redirects=False)
+        return len(r.content) if r.status_code == 200 and r.content else None
+    except requests.RequestException:
+        return None
+
+
+def estimate_size(manga: dict, *, samples: int = SIZE_SAMPLES,
+                  pages: int = SIZE_PAGES_PER_SAMPLE,
+                  deadline: float = SIZE_DEADLINE) -> dict | None:
+    """``{"bytes", "sampled", "pages_per_chapter", "bytes_per_page"}`` for the
+    whole series, or None when nothing could be measured.
+
+    ``sampled`` is how many chapters it rests on — what the estimate is worth,
+    and what the message says. Page URLs come from ``chapter_pages``, so only
+    the source's own images are ever asked for.
+    """
+    chapters = manga.get("chapters") or []
+    if not chapters:
+        return None
+    end = time.monotonic() + deadline
+    session = requests.Session()
+    session.headers.update({"user-agent": get_headers(), "referer": f"https://{host()}/"})
+    page_counts: list[int] = []
+    sizes: list[int] = []
+    try:
+        for chapter in _spread(chapters, samples):
+            if time.monotonic() > end:
+                break
+            try:
+                urls = chapter_pages(manga["id"], manga["slug"], chapter["id"])
+            except Exception as exc:
+                logger.info("Size estimate: chapter %s unreadable: %s", chapter["id"], exc)
+                continue
+            page_counts.append(len(urls))
+            for url in _spread(urls, pages):
+                if time.monotonic() > end:
+                    break
+                size = _image_size(session, url)
+                if size:
+                    sizes.append(size)
+    finally:
+        session.close()
+    if not page_counts or not sizes:
+        return None
+    per_page = sum(sizes) / len(sizes)
+    per_chapter = sum(page_counts) / len(page_counts)
+    return {"bytes": int(per_page * per_chapter * len(chapters)), "sampled": len(page_counts),
+            "pages_per_chapter": per_chapter, "bytes_per_page": per_page}
 
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
@@ -587,7 +718,27 @@ def chapters_on_disk(root: str, manga: dict) -> list[str]:
 
 # ── Download ──────────────────────────────────────────────────────────────────
 
-def _comic_info(manga: dict, book: dict, pages: int, chapter_ids: list[str]) -> str:
+def chapter_bookmark(chapter: dict) -> str:
+    """``Capitolo 27``, ``Capitolo 12.5``: the source's number without the
+    zero padding it sometimes carries ("01"). A chapter with no number is its
+    label, which a reader shows as the chapter's title."""
+    number = chapter.get("number")
+    if number:
+        whole, dot, fraction = number.partition(".")
+        return f"Capitolo {whole.lstrip('0') or '0'}{dot}{fraction}"
+    return chapter.get("label") or chapter["id"]
+
+
+def _pages_xml(bookmarks: list[tuple[int, str]]) -> str:
+    """ComicInfo's ``<Pages>``: one ``<Page>`` per chapter start, ``Image`` the
+    0-based index of that chapter's first page among the archive's images."""
+    rows = "".join(f'    <Page Image="{index}" Bookmark="{escape(text, {chr(34): "&quot;"})}" />\n'
+                   for index, text in bookmarks)
+    return f"  <Pages>\n{rows}  </Pages>\n"
+
+
+def _comic_info(manga: dict, book: dict, pages: int, chapter_ids: list[str],
+                bookmarks: list[tuple[int, str]] | None = None) -> str:
     fields = {
         "Title": book.get("label"),
         "Series": manga.get("name"),
@@ -606,6 +757,9 @@ def _comic_info(manga: dict, book: dict, pages: int, chapter_ids: list[str]) -> 
     }
     body = "".join(f"  <{k}>{escape(str(v))}</{k}>\n" for k, v in fields.items()
                    if v not in (None, ""))
+    if bookmarks:
+        # Last, as the ComicInfo schema orders it: after Notes.
+        body += _pages_xml(bookmarks)
     return ('<?xml version="1.0" encoding="utf-8"?>\n'
             '<ComicInfo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
             'xmlns:xsd="http://www.w3.org/2001/XMLSchema">\n' + body + "</ComicInfo>\n")
@@ -636,7 +790,8 @@ def _fetch_page(session: requests.Session, url: str, target: str,
 
 
 def _pack(fmt: str, target: str, temp_dir: str, names: list[str],
-          manga: dict, book: dict, chapter_ids: list[str]) -> None:
+          manga: dict, book: dict, chapter_ids: list[str],
+          bookmarks: list[tuple[int, str]] | None = None) -> None:
     pages = [os.path.join(temp_dir, n) for n in names]
     if fmt == "pdf":
         from app.core.manga_pdf import write_pdf
@@ -654,7 +809,8 @@ def _pack(fmt: str, target: str, temp_dir: str, names: list[str],
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
         for name, path in zip(names, pages):
             archive.write(path, name)
-        archive.writestr("ComicInfo.xml", _comic_info(manga, book, len(names), chapter_ids))
+        archive.writestr("ComicInfo.xml",
+                         _comic_info(manga, book, len(names), chapter_ids, bookmarks))
 
 
 def _fetch_book(urls: list[str], names: list[str], temp_dir: str, bar, cancel_event) -> None:
@@ -686,7 +842,8 @@ def _page_name(prefix: str, index: int, width: int, url: str) -> str:
 
 
 def _write_book(destination: str, fmt: str, temp_dir: str, names: list[str],
-                manga: dict, book: dict, chapter_ids: list[str], replaces: list[str]) -> None:
+                manga: dict, book: dict, chapter_ids: list[str], replaces: list[str],
+                bookmarks: list[tuple[int, str]] | None = None) -> None:
     """Pack, move into place, then remove what the new file makes a duplicate.
 
     Staged under a dot-prefixed name beside the destination, so a library scan
@@ -698,7 +855,7 @@ def _write_book(destination: str, fmt: str, temp_dir: str, names: list[str],
     staging = os.path.join(os.path.dirname(destination),
                            "." + os.path.basename(destination) + ".part")
     try:
-        _pack(fmt, staging, temp_dir, names, manga, book, chapter_ids)
+        _pack(fmt, staging, temp_dir, names, manga, book, chapter_ids, bookmarks)
         os.replace(staging, destination)
     except BaseException:
         try:
@@ -715,6 +872,184 @@ def _write_book(destination: str, fmt: str, temp_dir: str, names: list[str],
                 logger.info("Replaced by %s: %s", os.path.basename(destination), path)
             except OSError:
                 pass
+
+
+# ── Covers ────────────────────────────────────────────────────────────────────
+#
+# A reader that picks a cover itself takes the first page of the first book, and
+# the first page of a volume packed here is the first page of its first chapter,
+# not the volume's cover. So the real covers are filed beside the books, under
+# the names readers already look for: the series' as ``cover.jpg`` in its folder,
+# a volume's as an image with the volume's own stem. Never inside the archive:
+# that would add a page to the book.
+#
+# A cover is a nicety. Every failure below is a warning, and the book is filed
+# regardless.
+
+# Names a reader takes as the series' cover when they sit in its folder, any
+# case, any of COVER_EXTS. One already there was put there by someone — a person,
+# or an earlier download — and is never overwritten.
+SERIES_COVER_NAMES = ("cover", "folder", "poster", "copertina")
+SERIES_COVER = "cover"
+# What readers decode. Anything else is converted to JPEG, or skipped.
+COVER_EXTS = ("jpg", "jpeg", "png")
+# Books a sidecar image is read beside. A PDF reader takes its cover from the
+# PDF, so a volume filed as PDF gets no sidecar.
+SIDECAR_FORMATS = ("cbz", "zip")
+
+
+def _image_ext(data: bytes) -> str | None:
+    """``jpg`` or ``png`` by the bytes themselves; None for anything else."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    return None
+
+
+def _as_jpeg(data: bytes) -> bytes:
+    """Re-encode an image readers cannot decode (WebP, AVIF…) as JPEG. Raises
+    when Pillow cannot read it either."""
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        out = io.BytesIO()
+        image.convert("RGB").save(out, "JPEG", quality=92)
+    return out.getvalue()
+
+
+def _existing_image(folder: str, stems: tuple[str, ...]) -> str | None:
+    """An image already in ``folder`` named after one of ``stems``, any case."""
+    wanted = {f"{s}.{e}".lower() for s in stems for e in COVER_EXTS}
+    try:
+        return next((n for n in os.listdir(folder) if n.lower() in wanted), None)
+    except OSError:
+        return None
+
+
+def _save_cover(session: requests.Session, url: str, folder: str, stem: str) -> str | None:
+    """Fetch ``url`` into ``folder/stem.jpg`` (or ``.png``). Returns the path,
+    or None after logging why not. Never raises.
+
+    Staged under a dot-prefixed name and moved into place whole, as the books
+    are: a reader rescanning on the new file must never read half an image.
+    """
+    if not _on_source(url):
+        hostname = (urlparse(url).hostname or "").lower()
+        logger.warning("Cover not saved for %s: unexpected host %s", stem, hostname or url[:80])
+        return None
+    staging = None
+    try:
+        r = session.get(url, timeout=TIMEOUT)
+        r.raise_for_status()
+        data = r.content
+        ext = _image_ext(data)
+        if ext is None:
+            data, ext = _as_jpeg(data), "jpg"
+        target = os.path.join(folder, f"{stem}.{ext}")
+        staging = os.path.join(folder, f".{stem}.{ext}.part")
+        with open(staging, "wb") as fh:
+            fh.write(data)
+        os.replace(staging, target)
+        logger.info("Cover saved: %s", target)
+        return target
+    except Exception as exc:
+        logger.warning("Cover not saved for %s: %s", stem, exc)
+        if staging:
+            try:
+                os.remove(staging)
+            except OSError:
+                pass
+        return None
+
+
+# Covers being fetched right now, by target. The chapters of one volume are
+# separate jobs running side by side, each wanting the same volume cover: the
+# first claims it, the others see it claimed and move on instead of fetching it
+# again. Afterwards the file itself is the record.
+_covers_busy: set[tuple[str, str]] = set()
+_covers_lock = threading.Lock()
+
+
+def _claim(folder: str, stem: str, taken: tuple[str, ...]) -> tuple[str, str] | None:
+    key = (os.path.realpath(folder), stem.lower())
+    with _covers_lock:
+        if key in _covers_busy or _existing_image(folder, taken):
+            return None
+        _covers_busy.add(key)
+    return key
+
+
+def _save_covers(manga: dict, folder: str, volumes=()) -> list[str]:
+    """The series' cover, and the covers of ``volumes`` (numbers), each only
+    when ``folder`` has none yet and nobody is fetching it. A volume's is
+    ``<volume_stem>.jpg``: the name a reader matches by volume number, with no
+    chapter number in it. Returns the paths written."""
+    covers = manga.get("volume_covers") or {}
+    wanted = [(manga.get("poster"), SERIES_COVER, SERIES_COVER_NAMES)]
+    for number in dict.fromkeys(volumes):
+        stem = volume_stem(manga["name"], number)
+        if covers.get(number):
+            wanted.append((covers[number], stem, (stem,)))
+        else:
+            logger.debug("No cover on the source for volume %s of %s", number, manga.get("name"))
+    wanted = [(u, s, t) for u, s, t in wanted if u]
+    if not wanted:
+        return []
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        logger.warning("Covers not saved in %s: %s", folder, exc)
+        return []
+    session = requests.Session()
+    session.headers.update({"user-agent": get_headers(), "referer": f"https://{host()}/"})
+
+    def one(item):
+        url, stem, taken = item
+        key = _claim(folder, stem, taken)
+        if key is None:
+            return None
+        try:
+            return _save_cover(session, url, folder, stem)
+        finally:
+            with _covers_lock:
+                _covers_busy.discard(key)
+
+    try:
+        # A whole series' worth when completing an old download: a few at once.
+        with ThreadPoolExecutor(max_workers=max(1, min(PAGE_WORKERS, len(wanted)))) as pool:
+            return [path for path in pool.map(one, wanted) if path]
+    finally:
+        session.close()
+
+
+def complete_covers(root: str, manga: dict) -> dict:
+    """Covers for a series already in the library, without fetching a page.
+
+    For downloads made before covers were saved, or with a cover deleted to
+    get the source's again: the series' cover when any book of it is there,
+    and a volume's when at least one CBZ/ZIP of that volume is — the volume's
+    own file, or one of its chapters. Nothing is ever overwritten.
+    """
+    title = manga["name"]
+    folder = os.path.join(root, series_folder(title))
+    try:
+        present = set(os.listdir(folder))
+    except OSError:
+        return {"saved": [], "books": 0, "volumes": [], "uncovered": []}
+    books = [n for n in present
+             if not n.startswith(".") and n.rsplit(".", 1)[-1].lower() in FORMATS]
+    volumes = {c["volume"] for c in manga["chapters"] if c.get("volume") is not None}
+    on_disk = sorted(v for v in volumes if any(
+        f"{volume_stem(title, v)}.{f}" in present for f in SIDECAR_FORMATS) or any(
+        chapter_filename(title, c, f) in present
+        for c in manga["chapters"] if c.get("volume") == v for f in SIDECAR_FORMATS))
+    saved = _save_covers(manga, folder, on_disk) if books else []
+    covers = manga.get("volume_covers") or {}
+    return {"saved": sorted(os.path.basename(p) for p in saved), "books": len(books),
+            "volumes": on_disk, "uncovered": [v for v in on_disk if not covers.get(v)]}
 
 
 def _start(progress_factory, total):
@@ -748,6 +1083,13 @@ def download_chapter(manga_id: int, slug: str, chapter_id: str, *,
     _fetch_book(urls, names, temp_dir, bar, cancel_event)
     if bar:
         bar.emit_status("packing")
+    # Before the book moves into place, so the scan it sets off finds the
+    # covers. A reader groups chapters by their ComicInfo <Volume> and takes
+    # ``<volume_stem>.jpg`` in the series folder as that volume's cover: one
+    # per volume, whichever of its chapters gets there first.
+    volume = chapter.get("volume")
+    _save_covers(manga, os.path.dirname(destination),
+                 [volume] if volume is not None and fmt in SIDECAR_FORMATS else [])
     _write_book(destination, fmt, temp_dir, names, manga, chapter, [chapter_id],
                 [chapter_path(output_dir, manga["name"], chapter, f) for f in FORMATS])
     if bar:
@@ -776,25 +1118,157 @@ def download_volume(manga_id: int, slug: str, volume: int, *,
     destination = volume_path(output_dir, title, volume, fmt)
 
     urls, names = [], []
+    # The chapters actually packed, each with the archive index of its first
+    # page — taken here, as the pages are laid out, for ComicInfo's <Pages>:
+    # without it a reader splitting a volume by the 001-/002- prefixes can only
+    # call them "chapter 1, 2…", not 27, 28. A chapter with no pages adds
+    # neither a prefix nor a bookmark, so the next one's index stays right.
+    # (chapter_pages refuses an empty chapter today, which fails the volume:
+    # a book with a hole in it is never packed.)
+    written: list[tuple[dict, int]] = []
     cw = max(3, len(str(len(chapters))))
-    for ci, chapter in enumerate(chapters, start=1):
+    for chapter in chapters:
         if cancel_event is not None and cancel_event.is_set():
             raise DownloadCancelledError("Download annullato dall'utente")
         pages = chapter_pages(manga_id, slug, chapter["id"])
+        if not pages:
+            continue
+        written.append((chapter, len(names)))
+        prefix = f"{len(written):0{cw}d}-"
         pw = max(3, len(str(len(pages))))
         urls += pages
-        names += [_page_name(f"{ci:0{cw}d}-", pi, pw, u) for pi, u in enumerate(pages, start=1)]
+        names += [_page_name(prefix, pi, pw, u) for pi, u in enumerate(pages, start=1)]
+    if not written:
+        raise RuntimeError("Il volume non ha pagine")
 
     bar = _start(progress_factory, len(urls))
     _fetch_book(urls, names, temp_dir, bar, cancel_event)
     if bar:
         bar.emit_status("packing")
     book = {"label": f"Volume {volume}", "number": str(volume), "volume": volume}
+    # Before the book moves into place, so the scan it sets off finds the
+    # covers. ``replaces`` below names books only, never these images.
+    _save_covers(manga, os.path.dirname(destination),
+                 [volume] if fmt in SIDECAR_FORMATS else [])
     replaces = [volume_path(output_dir, title, volume, f) for f in FORMATS]
-    replaces += [chapter_path(output_dir, title, c, f) for c in chapters for f in FORMATS]
+    # Only the chapters it holds: one left out stays a file of its own.
+    replaces += [chapter_path(output_dir, title, c, f) for c, _ in written for f in FORMATS]
     _write_book(destination, fmt, temp_dir, names, manga, book,
-                [c["id"] for c in chapters], replaces)
+                [c["id"] for c, _ in written], replaces,
+                [(start, chapter_bookmark(c)) for c, start in written])
     if bar:
         bar.emit_status("done")
     logger.info("Manga volume saved: %s", destination)
     return destination
+
+
+# ── Chapter bookmarks in volumes already in the library ───────────────────────
+#
+# Volumes packed before <Pages> was written. Everything the bookmarks need is in
+# the file: the manifest says which chapters, in order; the 001-/002- prefixes
+# say where each one starts. The numbers come from the source. When those do not
+# agree the file is left alone — a wrong bookmark is worse than none.
+
+_PAGE_PREFIX = re.compile(r"^(\d+)-")
+_OK = "ok"
+
+
+def _bookmarked_comic_info(archive: zipfile.ZipFile, manga: dict) -> tuple[str | None, str]:
+    """``(None, ComicInfo with <Pages> added)``, or ``(outcome, "")``: ``_OK``
+    when it has them already, else why it cannot be done (Italian: it reaches
+    the page as is)."""
+    try:
+        text = archive.read("ComicInfo.xml").decode("utf-8")
+    except KeyError:
+        return "senza ComicInfo", ""
+    if "<Pages" in text or "Bookmark=" in text:
+        return _OK, ""
+    found = _ZIP_MANIFEST.search(text)
+    ids = [i for i in found.group(1).split(",") if i] if found else []
+    if not ids:
+        return "manifest assente", ""
+    images = sorted(i.filename for i in archive.infolist()
+                    if not i.is_dir() and i.filename != "ComicInfo.xml")
+    prefixes, starts = [], []
+    for index, name in enumerate(images):
+        match = _PAGE_PREFIX.match(name)
+        if not match:
+            return "pagine senza prefisso di capitolo", ""
+        if not prefixes or prefixes[-1] != match.group(1):
+            prefixes.append(match.group(1))
+            starts.append(index)
+    if len(prefixes) != len(ids):
+        return f"{len(prefixes)} gruppi di pagine per {len(ids)} capitoli nel manifest", ""
+    by_id = {c["id"]: c for c in manga["chapters"]}
+    if any(i not in by_id for i in ids):
+        return "capitoli non più sulla fonte", ""
+    head, closing, tail = text.rpartition("</ComicInfo>")
+    if not closing:
+        return "ComicInfo illeggibile", ""
+    updated = head + _pages_xml([(start, chapter_bookmark(by_id[i]))
+                                 for start, i in zip(starts, ids)]) + closing + tail
+    try:
+        ElementTree.fromstring(updated.encode("utf-8"))
+    except ElementTree.ParseError:
+        return "ComicInfo illeggibile", ""
+    return None, updated
+
+
+def _add_bookmarks(path: str, manga: dict) -> str:
+    """Rewrite one volume's ComicInfo.xml in place. Returns ``updated``,
+    ``_OK``, or the reason it was skipped.
+
+    Every other entry is copied as it is — same bytes, same name, same order,
+    same compression — into a dot-prefixed sibling that replaces the file
+    whole, as ``_write_book`` does. A file changed meanwhile (a download
+    replacing the volume) is left to that download.
+    """
+    staging = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".part")
+    try:
+        before = os.stat(path)
+        with zipfile.ZipFile(path) as source:
+            outcome, comic_info = _bookmarked_comic_info(source, manga)
+            if outcome is not None:
+                return outcome
+            with zipfile.ZipFile(staging, "w") as target:
+                for info in source.infolist():
+                    data = comic_info.encode("utf-8") if info.filename == "ComicInfo.xml" \
+                        else source.read(info)
+                    target.writestr(info, data)
+        after = os.stat(path)
+        if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            os.remove(staging)
+            return "cambiato durante l'aggiornamento"
+        os.replace(staging, path)
+        return "updated"
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
+        logger.warning("Bookmarks not added to %s: %s", path, exc)
+        try:
+            os.remove(staging)
+        except OSError:
+            pass
+        return "archivio illeggibile"
+
+
+def complete_bookmarks(root: str, manga: dict) -> dict:
+    """Add chapter bookmarks to the series' CBZ/ZIP volumes that lack them.
+
+    No page is downloaded. Returns the files updated, those already bookmarked,
+    and those skipped with the reason.
+    """
+    title = manga["name"]
+    folder = os.path.join(root, series_folder(title))
+    volumes = sorted({c["volume"] for c in manga["chapters"] if c.get("volume") is not None})
+    files = [n for n in (f"{volume_stem(title, v)}.{f}" for v in volumes for f in SIDECAR_FORMATS)
+             if os.path.isfile(os.path.join(folder, n))]
+    result: dict = {"volumes": len(files), "updated": [], "ok": [], "skipped": []}
+    for name in files:
+        outcome = _add_bookmarks(os.path.join(folder, name), manga)
+        if outcome == "updated":
+            result["updated"].append(name)
+            logger.info("Chapter bookmarks added: %s", name)
+        elif outcome == _OK:
+            result["ok"].append(name)
+        else:
+            result["skipped"].append({"file": name, "reason": outcome})
+    return result

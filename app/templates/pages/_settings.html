@@ -49,6 +49,9 @@
           <a class="nav-link" href="#" data-settings-tab="mcp">MCP</a>
         </li>
         <li class="nav-item">
+          <a class="nav-link" href="#" data-settings-tab="senpai">SenpaiReader</a>
+        </li>
+        <li class="nav-item">
           <a class="nav-link" href="#" data-settings-tab="aggiornamenti">Aggiornamenti</a>
         </li>
       </ul>
@@ -643,6 +646,74 @@
             <i class="ti ti-refresh me-1"></i>Controlla ora
           </button>
           <div id="updates-feedback" class="form-text"></div>
+        </div>
+      </div>
+      </div>
+
+      <div class="settings-pane" data-settings-pane="senpai" style="display:none">
+      <!-- ── SenpaiReader ──────────────────────────────────────────────── -->
+      <div class="settings-section">
+        <p class="settings-section-label">Richieste di manga da SenpaiReader</p>
+        <p class="settings-section-hint">
+          Gli utenti di SenpaiReader possono chiedere un manga che non &egrave; in libreria. Il pannello
+          lo cerca su MangaWorld e ti manda su Telegram i candidati, con dimensione stimata e i
+          pulsanti <b>Approva</b> / <b>Rifiuta</b>. Approvato, scarica i volumi (con copertine e
+          capitoli) e i capitoli non ancora in un volume, in CBZ, nella libreria Manga.
+        </p>
+        <p class="settings-section-hint" id="senpai-open"></p>
+      </div>
+
+      <div class="settings-section">
+        <p class="settings-section-label">Token per SenpaiReader</p>
+        <p class="settings-section-hint" id="senpai-token-status"></p>
+        <div id="senpai-token-once" class="mb-2" style="display:none">
+          <div class="input-group">
+            <input type="text" id="senpai-token-display" class="form-control font-monospace" readonly>
+            <button class="btn btn-outline-secondary" type="button" data-action="cfg:copySenpaiToken" title="Copia token">
+              <i class="ti ti-copy"></i>
+            </button>
+          </div>
+          <div class="form-text settings-warn">
+            Copialo adesso nelle impostazioni di SenpaiReader: il pannello ne conserva solo l&rsquo;impronta.
+          </div>
+        </div>
+        <p class="settings-section-hint">
+          SenpaiReader lo invia come <code>Authorization: Bearer &lt;token&gt;</code> alle rotte
+          <code>/api/integrations/senpai/</code> di questo pannello.
+        </p>
+        <div class="settings-actions">
+          <button type="button" class="btn btn-outline-secondary btn-sm" data-action="cfg:regenerateSenpaiToken">
+            Genera nuovo token
+          </button>
+          <button type="button" class="btn btn-outline-danger btn-sm" data-action="cfg:revokeSenpaiToken" id="senpai-revoke-btn" style="display:none">
+            Revoca
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-section">
+        <p class="settings-section-label">Bot Telegram</p>
+        <p class="settings-section-hint">
+          Crea un bot con <b>@BotFather</b> (<code>/newbot</code>) e incolla qui il suo token. Poi scrivi
+          un messaggio qualsiasi al bot e ricava il tuo <i>chat id</i> (per esempio con
+          <b>@userinfobot</b>): solo i clic da quella chat vengono accettati. Nessuna porta da aprire:
+          il pannello legge i clic in long polling.
+        </p>
+        <div class="mb-2">
+          <label class="form-label" for="senpai-bot-token">Token del bot</label>
+          <input type="password" id="senpai-bot-token" class="form-control" autocomplete="off"
+                 placeholder="123456789:AA…">
+          <div class="form-text" id="senpai-bot-hint"></div>
+        </div>
+        <div class="mb-2">
+          <label class="form-label" for="senpai-chat-id">Chat id dell&rsquo;amministratore</label>
+          <input type="text" id="senpai-chat-id" class="form-control" inputmode="numeric" placeholder="123456789">
+        </div>
+        <div class="settings-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="cfg:saveSenpaiTelegram" id="senpai-save-btn">Salva</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" data-action="cfg:testSenpaiTelegram" id="senpai-test-btn">Invia una prova</button>
+          <button type="button" class="btn btn-outline-danger btn-sm" data-action="cfg:clearSenpaiTelegram" id="senpai-clear-btn" style="display:none">Rimuovi</button>
+          <div id="senpai-feedback" class="form-text"></div>
         </div>
       </div>
       </div>

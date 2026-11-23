@@ -540,6 +540,48 @@ def _v11_anime_versions(conn: sqlite3.Connection, fresh: bool):
         logger.info("Set the followed version on %d anime watch(es)", len(rows))
 
 
+_V12_SENPAI_REQUESTS = [
+    # Manga asked for from SenpaiReader, decided on Telegram (app/senpai/). Not
+    # jf_request: there the requester is a jf_user row, which open mode does not
+    # have, and the title is chosen before the request exists. Here the
+    # requester is a label from another app, and the request starts as free text
+    # that a search turns into candidates.
+    #
+    # `id` is opaque and short: it travels in Telegram callback data (64 bytes
+    # at most) and in SenpaiReader's polling. `ref` is SenpaiReader's own id,
+    # what makes a repeated POST the same request. `candidates` is the JSON the
+    # Telegram message was built from, so a click days later approves exactly
+    # what was shown. The jobs_* counters close the request when its batch
+    # does: expected is fixed before the first job is submitted.
+    """
+    CREATE TABLE senpai_request (
+        id            TEXT PRIMARY KEY,
+        ref           TEXT NOT NULL UNIQUE,
+        query         TEXT NOT NULL,
+        requested_by  TEXT NOT NULL DEFAULT '',
+        status        TEXT NOT NULL,
+        candidates    TEXT,
+        chosen        INTEGER,
+        manga_id      INTEGER,
+        slug          TEXT,
+        title         TEXT,
+        url           TEXT,
+        folder        TEXT,
+        message       TEXT,
+        tg_message_id INTEGER,
+        batch_id      TEXT,
+        jobs_expected INTEGER NOT NULL DEFAULT 0,
+        jobs_done     INTEGER NOT NULL DEFAULT 0,
+        jobs_failed   INTEGER NOT NULL DEFAULT 0,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX idx_senpai_request_batch ON senpai_request(batch_id)",
+    "CREATE INDEX idx_senpai_request_status ON senpai_request(status)",
+]
+
+
 Migration = list[str] | Callable[[sqlite3.Connection, bool], None]
 
 MIGRATIONS: list[Migration] = [
@@ -554,6 +596,7 @@ MIGRATIONS: list[Migration] = [
     _V9_FOLLOWER_LANGUAGES,
     _V10_LIBRARY_FOLDERS,
     _v11_anime_versions,
+    _V12_SENPAI_REQUESTS,
 ]
 
 

@@ -72,6 +72,23 @@ request before any route runs.
   `.manga-info`/`dl.manga-facts`, `.volume`/`.ch-row a.ch`, `img.reader-page` in document order,
   `nav.pager`); each parser tries one then the other. `download_chapter()`: pages in parallel, then one `.cbz` with a
   `ComicInfo.xml`, staged dot-prefixed and `os.replace`d. No FFmpeg, no languages.
+  Covers go *beside* the books, never inside: `poster` as `cover.jpg` in the series folder,
+  `volume_covers` (old site: the `<img>` markup in `data-volume-image`; rebuilt: `img[data-cover]`,
+  whose `src` is only a site-relative thumbnail) as `<volume_stem>.jpg` in the series folder,
+  for a CBZ/ZIP volume *and* for a CBZ/ZIP chapter of that volume (never a name with "Cap." in it:
+  the reader matches it to a volume by number). `_save_covers()` runs before `_write_book()` so the
+  reader's rescan finds them, never overwrites an existing `cover`/`folder`/`poster`/`copertina`
+  image, claims each target in `_covers_busy` so sibling chapter jobs fetch a volume's cover once,
+  converts non-JPEG/PNG through Pillow, goes through `_on_source()` like the pages, and only ever
+  logs a warning. `complete_covers()` (`POST /api/manga/title/{id}/{slug}/covers`, the "Copertine"
+  button) backfills a series already on disk: only volumes with a CBZ/ZIP present, no page fetched.
+  A volume's ComicInfo ends with `<Pages>`: one `<Page Image="i" Bookmark="Capitolo 27"/>` per
+  chapter start (`chapter_bookmark()`), `i` taken in `download_volume` as pages are laid out —
+  the reader's (SenpaiReader) contract. Page names keep their `001-`/`002-` position prefixes;
+  a real number there ("0012.5-") would break every reader's chapter split. `complete_bookmarks()`
+  (`POST …/bookmarks`, the "Capitoli" button) adds it to old volumes from the `<Notes>` manifest
+  and the prefixes, rewriting only ComicInfo.xml (other entries copied as is, staged, `os.replace`);
+  a count mismatch or a missing manifest is skipped with a reason, never guessed.
 - `manga_recovery.py` — MangaWorld's domain recovery: candidates are where old domains 301 to
   (one hop, never followed) plus known hosts; reuses `domain_recovery.is_plausible()` with its own
   `NAME_PATTERN`, verifies `og:site_name` with redirects off, proposes unless `domain_auto_apply`.
@@ -111,6 +128,16 @@ request before any route runs.
   the session manager the lifespan runs
 - `auth.py` — the single token: stored hashed, owned by whoever generated it
 - `tools.py` — the tools, each a thin call into an existing route handler
+
+**`app/senpai/`** — manga requests from SenpaiReader, decided on Telegram
+- `auth.py` — the service token (SHA-256 in `jf_setting`, shown once, no owner) and
+  `require_token`, the bearer guard every `/api/integrations/senpai/*` route carries
+- `models.py` — `senpai_request` rows; states are SenpaiReader's contract; guarded transitions
+- `service.py` — search → candidates + size estimate → Telegram proposal; approve/deny/cancel;
+  download as one batch (volumes + loose chapters, CBZ); a job listener closes it
+- `telegram.py` — Bot API client (token scrubbed from every error), callback authorisation,
+  `Poller` (long polling, offset in `jf_setting`, one per panel via a file lock)
+- `router.py` — `api` (bearer, for SenpaiReader) and `panel` (`/api/senpai/*`, MANAGE_SETTINGS)
 
 **`app/`** — `jobs.py` (thread pool, `DownloadSlots`, SSE broadcast), `downloads_notify.py` (notifications
 for downloads that skipped the queue, one summary per season/series), `downloads_hooks.py`
@@ -447,6 +474,19 @@ anything under a mounted static directory is readable by unauthenticated visitor
   Sessions are in memory, owned by the user who opened them, 30 minutes, at most 32. The master
   offers a single variant on purpose: hls.js would otherwise judge the picture by the 480p a
   download never takes. Nothing is transcoded, for the same reason the downloads never are.
+- **SenpaiReader requests are not `jf_request`, on purpose.** There the requester is a `jf_user`
+  FK (`NOT NULL`), which open mode cannot have, the queue is off in open mode, and the title is
+  fixed before the request exists. Here the requester is a label from another app and the request
+  starts as free text. What is shared is everything after approval: the jobs, `_run_batch` (with a
+  `batch_id` recorded on the row *before* the first submit, so a job failing instantly still finds
+  it), the Apprise batch summary. `/api/integrations/senpai/` is in `deps.TOKEN_PREFIXES`: past the
+  session middleware, so every route there must carry `auth.require_token` —
+  `tests/test_permissions.py` fails otherwise — and a session never substitutes for the token.
+  Telegram clicks are trusted only from the configured chat *and* user; every callback is answered.
+  The bot token never leaves `panel.db`: no API returns it, `telegram._scrub()` runs on every error
+  text and errors are raised `from None`. Clicks come by long polling, never a webhook (the Pi is
+  behind NAT). The size estimate (`mangaworld.estimate_size`) is measured, sequential and under a
+  deadline; it must never hold a proposal back.
 - Blocking work goes through `asyncio.to_thread` (routers) or the job pool. Notification channels
   are the exception by design: every caller of `notify()` is already off the loop.
 

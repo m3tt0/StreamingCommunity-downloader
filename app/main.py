@@ -24,6 +24,7 @@ from app.watches import poller as watch_poller, router as watches_router
 from app.schedule import ScheduleStore
 from app.config import SCHEDULE_FILE
 from app.mcp import server as mcp_http
+from app.senpai import router as senpai_router, service as senpai_service
 from app.routers import (
     domain, search, home, tv, downloads, progress, files, images, anime, manga, notification_channels,
     metadata as metadata_router, download_hooks, library as library_router, mcp as mcp_router,
@@ -127,6 +128,11 @@ async def lifespan(app: FastAPI):
     # "approved" or "downloading" from a previous run has no in-memory worker
     # left, and never will — it needs recovering before the app is reachable.
     requests_service.reconcile_orphaned_requests()
+    # SenpaiReader's manga requests: a listener closing each one with its batch,
+    # the same recovery after a restart, and the Telegram poller for the
+    # Approve/Deny clicks (a thread of its own, idle until a bot is configured).
+    senpai_service.register_job_listener()
+    senpai_service.reconcile()
     store = ScheduleStore(SCHEDULE_FILE)
     job_manager.set_schedule_store(store)
     job_manager.load_scheduled_from_store()
@@ -139,6 +145,7 @@ async def lifespan(app: FastAPI):
     # never does network I/O.
     domain_task = asyncio.create_task(domain_recovery.domain_watch_loop())
     update_task = asyncio.create_task(updates.update_check_loop())
+    senpai_service.start_poller()
     try:
         # Always running, whatever the switch says: the endpoint reads the
         # switch per request, so turning MCP on or off needs no restart.
@@ -148,6 +155,7 @@ async def lifespan(app: FastAPI):
         poller_task.cancel()
         domain_task.cancel()
         update_task.cancel()
+        senpai_service.stop_poller()
 
 
 app = FastAPI(title="StreamingCommunity Web Panel", version=__version__, lifespan=lifespan)
@@ -170,6 +178,8 @@ app.include_router(notification_channels.router)
 app.include_router(download_hooks.router)
 app.include_router(library_router.router)
 app.include_router(mcp_router.router)
+app.include_router(senpai_router.api)
+app.include_router(senpai_router.panel)
 app.include_router(updates_router.router)
 # Raw ASGI, outside FastAPI's routing: the MCP transport speaks JSON-RPC itself.
 app.add_route(mcp_http.PATH, mcp_http.endpoint, include_in_schema=False)

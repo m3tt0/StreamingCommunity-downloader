@@ -343,6 +343,12 @@ function _renderMangaDetail() {
       <select class="form-select form-select-sm mg-format" id="manga-format" title="Formato dei file" data-change="manga:format">
         ${(t.formats || ['cbz']).map(f => `<option value="${escapeHtml(f)}"${f === _mg.format ? ' selected' : ''}>${escapeHtml(f.toUpperCase())}</option>`).join('')}
       </select>
+      ${_mg.onDisk.size ? `<button class="btn btn-sm btn-ghost-secondary" data-action="manga:covers"
+        title="Salva le copertine mancanti della serie e dei volumi già in libreria, senza riscaricare i capitoli">
+        <i class="ti ti-photo me-1"></i>Copertine</button>
+      <button class="btn btn-sm btn-ghost-secondary" data-action="manga:bookmarks"
+        title="Scrive i numeri veri dei capitoli dentro i volumi già in libreria, senza riscaricare le pagine">
+        <i class="ti ti-bookmarks me-1"></i>Capitoli</button>` : ''}
       <button class="btn btn-sm btn-outline-primary" data-action="manga:downloadMissing">
         <i class="ti ti-download me-1"></i>Scarica mancanti</button>
       <button class="btn btn-sm btn-primary" data-action="manga:downloadSelected" id="manga-dl-selected">
@@ -409,6 +415,40 @@ async function mangaDownload(onlyMissing) {
   }
 }
 
+async function mangaCovers(el) {
+  const t = _mg.title;
+  if (!t) return;
+  el.disabled = true;
+  try {
+    const r = await api.post(`/api/manga/title/${encodeURIComponent(t.id)}/${encodeURIComponent(t.slug)}/covers`);
+    const none = r.uncovered.length ? ` · ${r.uncovered.length} volumi senza copertina sulla fonte` : '';
+    showToast(r.saved.length
+      ? `Copertine salvate: ${r.saved.length}${none}`
+      : `Nessuna copertina da aggiungere${none}`, r.saved.length ? 'success' : 'info');
+  } catch (e) {
+    showToast(errText(e, 'Copertine non salvate'), 'danger');
+  } finally { el.disabled = false; }
+}
+
+async function mangaBookmarks(el) {
+  const t = _mg.title;
+  if (!t) return;
+  el.disabled = true;
+  try {
+    const r = await api.post(`/api/manga/title/${encodeURIComponent(t.id)}/${encodeURIComponent(t.slug)}/bookmarks`);
+    const parts = [`Volumi aggiornati: ${r.updated.length}`, `già a posto: ${r.ok.length}`];
+    if (r.skipped.length) {
+      const why = {};
+      r.skipped.forEach(s => { why[s.reason] = (why[s.reason] || 0) + 1; });
+      parts.push(`saltati: ${r.skipped.length} (` +
+        Object.entries(why).map(([reason, n]) => `${n} ${reason}`).join(', ') + ')');
+    }
+    showToast(parts.join(' · '), r.skipped.length ? 'warning' : (r.updated.length ? 'success' : 'info'));
+  } catch (e) {
+    showToast(errText(e, 'Capitoli non aggiornati'), 'danger');
+  } finally { el.disabled = false; }
+}
+
 registerActions({
   'manga:search':           () => mangaSearch(),
   'manga:more':             () => mangaMore(),
@@ -423,6 +463,8 @@ registerActions({
   'manga:reload':           () => _mg.title && openManga(_mg.title.id, _mg.title.slug, true),
   'manga:downloadSelected': () => mangaDownload(false),
   'manga:downloadMissing':  () => mangaDownload(true),
+  'manga:covers':           (d, el) => mangaCovers(el),
+  'manga:bookmarks':        (d, el) => mangaBookmarks(el),
   'manga:format':           (d, el) => { _mg.format = el.value; },
   'manga:group':            (d, el) => { _mg.group = el.value; },
   'manga:domainApply':      () => applyMangaDomain(),

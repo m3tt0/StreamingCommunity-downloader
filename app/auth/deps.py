@@ -56,6 +56,10 @@ PUBLIC_PATHS = {
     "/mcp",
 }
 PUBLIC_PREFIXES = ("/static/",)
+# Outside the session check because they authenticate themselves, with a bearer
+# token of their own, on every route (tests/test_permissions.py pins that each
+# carries the guard). Like /mcp: another program calls these, not a browser.
+TOKEN_PREFIXES = ("/api/integrations/senpai/",)
 
 # API routes that need a session but no particular permission — they only ever
 # expose the caller's own identity. Listed explicitly so that a new endpoint
@@ -78,7 +82,7 @@ CSRF_RETRY_HEADER = "X-CSRF-Retry"
 
 
 def is_public(path: str) -> bool:
-    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES + TOKEN_PREFIXES)
 
 
 def client_ip(request: Request) -> str | None:

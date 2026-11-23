@@ -8,7 +8,7 @@ endpoint to have remembered a guard.
 import pytest
 from fastapi.routing import APIRoute
 
-from app.auth.deps import PUBLIC_PATHS, SESSION_ONLY_PATHS
+from app.auth.deps import PUBLIC_PATHS, SESSION_ONLY_PATHS, TOKEN_PREFIXES
 from app.auth.permissions import ALL_PERMISSIONS, Permission
 from tests.conftest import do_setup, make_user, session_for
 
@@ -216,6 +216,16 @@ def _permission_guards(dependant) -> list[tuple]:
     return found
 
 
+def _bearer_guarded(dependant) -> bool:
+    stack = list(dependant.dependencies)
+    while stack:
+        dependency = stack.pop()
+        if getattr(dependency.call, "__bearer_token__", False):
+            return True
+        stack.extend(dependency.dependencies)
+    return False
+
+
 def test_the_route_sweep_actually_sees_the_routers():
     """Guard against the sweep below passing because it found nothing to check."""
     paths = {path for path, _, _ in _all_routes()}
@@ -235,6 +245,12 @@ def test_every_api_route_is_classified():
         if not path.startswith("/api/"):
             continue
         if path in PUBLIC_PATHS or path in SESSION_ONLY_PATHS:
+            continue
+        if path.startswith(TOKEN_PREFIXES):
+            # Past the session middleware: the route's own bearer guard is all
+            # that stands in front of it.
+            if not _bearer_guarded(dependant):
+                unclassified.append(f"{sorted(methods)} {path} (no bearer-token guard)")
             continue
         if not _permission_guards(dependant):
             unclassified.append(f"{sorted(methods)} {path}")
@@ -274,3 +290,5 @@ def test_public_allowlist_stays_small():
         "/mcp",
     }
     assert SESSION_ONLY_PATHS == {"/api/auth/me", "/api/auth/logout"}
+    # SenpaiReader's API: bearer token on every route, tests/test_senpai.py.
+    assert TOKEN_PREFIXES == ("/api/integrations/senpai/",)

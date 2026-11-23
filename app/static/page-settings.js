@@ -13,7 +13,7 @@ const _SETTINGS_FEEDBACK_IDS = [
   'jf-connect-feedback', 'jf-reconnect-feedback', 'notif-channels-feedback',
   'domain-recovery-feedback', 'hosts-feedback',
   'jf-refresh-feedback', 'hooks-feedback', 'naming-feedback',
-  'output-feedback', 'mcp-feedback', 'updates-feedback',
+  'output-feedback', 'mcp-feedback', 'updates-feedback', 'senpai-feedback',
 ];
 
 function _feedback(id, message = '', kind = 'muted') {
@@ -41,6 +41,7 @@ const _SETTINGS_TAB_LOADERS = {
   notifiche: () => loadNotificationChannels(),
   hook: () => Promise.all([loadJellyfinRefresh(), loadHooks()]),
   mcp: () => loadMcpSettings(),
+  senpai: () => loadSenpaiSettings(),
   aggiornamenti: () => loadUpdateSettings(),
 };
 
@@ -57,7 +58,7 @@ function _loadAppSettings() {
 
 // Tabs whose panes only talk to MANAGE_SETTINGS endpoints: without it they would
 // render as empty panes fed by 403s.
-const _SETTINGS_TABS_NEED_MANAGE = ['sorgente', 'librerie', 'associazioni', 'nomi', 'download', 'notifiche', 'hook', 'mcp', 'aggiornamenti'];
+const _SETTINGS_TABS_NEED_MANAGE = ['sorgente', 'librerie', 'associazioni', 'nomi', 'download', 'notifiche', 'hook', 'mcp', 'senpai', 'aggiornamenti'];
 
 let _settingsTab = 'sorgente';
 const _settingsLoaded = new Set();
@@ -1010,6 +1011,90 @@ async function revokeMcpToken() {
   }
 }
 
+// ── SenpaiReader ─────────────────────────────────────────────────────────────
+
+async function loadSenpaiSettings() {
+  _feedback('senpai-feedback', '');
+  try {
+    const s = await api.get('/api/senpai/status');
+    document.getElementById('senpai-token-status').textContent = s.has_token
+      ? 'Token attivo. Generarne uno nuovo invalida quello attuale.'
+      : 'Nessun token: generane uno e copialo in SenpaiReader.';
+    document.getElementById('senpai-revoke-btn').style.display = s.has_token ? '' : 'none';
+    document.getElementById('senpai-token-once').style.display = 'none';
+    document.getElementById('senpai-chat-id').value = s.telegram.chat_id || '';
+    document.getElementById('senpai-bot-token').value = '';
+    document.getElementById('senpai-bot-hint').textContent = s.telegram.configured
+      ? 'Bot configurato: lascia vuoto per mantenere il token salvato.'
+      : 'Nessun bot configurato: le richieste restano in attesa finché non lo imposti.';
+    document.getElementById('senpai-clear-btn').style.display = s.telegram.configured ? '' : 'none';
+    document.getElementById('senpai-test-btn').disabled = !s.telegram.configured;
+    document.getElementById('senpai-open').textContent = s.open
+      ? `Richieste in attesa di una decisione: ${s.open}.` : '';
+  } catch (e) {
+    _feedback('senpai-feedback', errText(e, 'Errore nel caricamento.'), 'danger');
+  }
+}
+
+async function regenerateSenpaiToken() {
+  const had = document.getElementById('senpai-revoke-btn').style.display !== 'none';
+  if (had && !await scConfirm('Generare un nuovo token? SenpaiReader smette di funzionare finché non inserisci quello nuovo.')) return;
+  try {
+    const res = await api.post('/api/senpai/token', {});
+    await loadSenpaiSettings();
+    document.getElementById('senpai-token-display').value = res.token;
+    document.getElementById('senpai-token-once').style.display = '';
+  } catch (e) {
+    _feedback('senpai-feedback', errText(e, 'Errore nella generazione del token.'), 'danger');
+  }
+}
+
+async function revokeSenpaiToken() {
+  if (!await scConfirm('Revocare il token? SenpaiReader non potrà più inviare richieste.')) return;
+  try {
+    await api.del('/api/senpai/token');
+    await loadSenpaiSettings();
+    showToast('Token revocato', 'success');
+  } catch (e) {
+    _feedback('senpai-feedback', errText(e, 'Errore nella revoca.'), 'danger');
+  }
+}
+
+async function saveSenpaiTelegram() {
+  const btn = document.getElementById('senpai-save-btn');
+  btn.disabled = true;
+  _feedback('senpai-feedback', 'Verifica del bot…');
+  try {
+    const res = await api.put('/api/senpai/telegram', {
+      bot_token: document.getElementById('senpai-bot-token').value.trim() || null,
+      chat_id: document.getElementById('senpai-chat-id').value.trim(),
+    });
+    await loadSenpaiSettings();
+    _feedback('senpai-feedback', `Salvato: bot @${res.bot}.`, 'success');
+  } catch (e) {
+    _feedback('senpai-feedback', errText(e, 'Errore salvataggio.'), 'danger');
+  } finally { btn.disabled = false; }
+}
+
+async function testSenpaiTelegram() {
+  try {
+    await api.post('/api/senpai/telegram/test', {});
+    _feedback('senpai-feedback', 'Messaggio di prova inviato.', 'success');
+  } catch (e) {
+    _feedback('senpai-feedback', errText(e, 'Invio non riuscito.'), 'danger');
+  }
+}
+
+async function clearSenpaiTelegram() {
+  if (!await scConfirm('Rimuovere il bot? Le nuove richieste resteranno in attesa senza messaggio.')) return;
+  try {
+    await api.del('/api/senpai/telegram');
+    await loadSenpaiSettings();
+  } catch (e) {
+    _feedback('senpai-feedback', errText(e, 'Errore.'), 'danger');
+  }
+}
+
 // The clipboard API exists only in a secure context, and a panel reached at
 // http://192.168.x.x is not one: there the selection-and-execCommand route is
 // the only one left.
@@ -1133,6 +1218,12 @@ registerActions({
   'cfg:testHook':         d => testHook(Number(d.id)),
   'cfg:deleteHook':       d => deleteHook(Number(d.id)),
   'cfg:saveMcp':          () => saveMcpSettings(),
+  'cfg:regenerateSenpaiToken': () => regenerateSenpaiToken(),
+  'cfg:revokeSenpaiToken':     () => revokeSenpaiToken(),
+  'cfg:saveSenpaiTelegram':    () => saveSenpaiTelegram(),
+  'cfg:testSenpaiTelegram':    () => testSenpaiTelegram(),
+  'cfg:clearSenpaiTelegram':   () => clearSenpaiTelegram(),
+  'cfg:copySenpaiToken':       () => _copyWithToast(document.getElementById('senpai-token-display').value, 'Token'),
   'cfg:copyMcpToken':     () => _copyWithToast(document.getElementById('mcp-token-display').value, 'Token'),
   'cfg:copyMcpSnippet':   () => _copyWithToast(document.getElementById('mcp-config-snippet').textContent, 'Configurazione'),
   'cfg:regenerateMcpToken': () => regenerateMcpToken(),

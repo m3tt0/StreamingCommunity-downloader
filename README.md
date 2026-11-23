@@ -155,6 +155,7 @@
 | **Komga-friendly layout** | One folder per series, zero-padded file names, `ComicInfo` numbers and volumes. A volume download replaces the chapter files it now contains. |
 | **MangaWorld domain recovery** | Like the StreamingCommunity one: finds the new domain through the 301s of old ones, verifies it, and *proposes* it (banner on the Manga page). |
 | **Preview before downloading** | A ▶ button on films and on every episode (series and anime) opens a player with the rendition a download would take — same variant, same audio tracks, real decoded size and measured bitrate shown. A preview is a 5- or 10-minute window (or the whole title), movable to 10/25/50/75%. The browser plays the video host directly; the panel relays only if the browser cannot reach it. See below. |
+| **SenpaiReader requests on Telegram** | Users of SenpaiReader (a self-hosted manga reader) ask for a title the library lacks; the panel searches MangaWorld, sends the administrator the candidates on Telegram — volumes, chapters, measured size estimate, free space — with *Approva* / *Rifiuta* buttons, and on approval downloads every volume (covers, chapter bookmarks) plus the chapters not yet in a volume. Long polling: no open port. See below. |
 | **Readable network errors** | A certificate that fails verification is explained — typically an Italian ISP block (AGCOM) answering in the site's place — with the fix: a VPN, or `HTTPS_PROXY`/`ALL_PROXY` (SOCKS supported). Verification is never turned off. |
 | **Cleanups** | Library kinds defined once (`config.LIBRARY_TYPES`), settings errors show the server's message, dead follow-button code removed, broken CSS block removed. |
 
@@ -166,6 +167,9 @@ that keeps JPEG pages byte for byte), `app/core/manga_recovery.py`, `app/core/ne
 Preview: `app/core/preview.py`, `app/routers/preview.py`, `app/static/page-preview.js`,
 `tests/test_preview.py`, hls.js 1.5.20 vendored under `app/static/vendor/`. Design notes and
 Raspberry Pi measurements: [`design/preview.md`](design/preview.md).
+
+SenpaiReader requests: `app/senpai/` (token, rows, service, Telegram client and poller, routes),
+`tests/test_senpai.py`, migration v12 (`senpai_request`).
 
 New dependencies: `Pillow` (PDF output only) and `PySocks` (`socks5h://` proxies).
 
@@ -209,6 +213,58 @@ whatever its size, so the first frame takes a few seconds and so does each jump;
    *Scarica mancanti* for everything not yet in the library. Progress is on the Downloads page.
 5. In Komga, point a library at the Manga folder (the folder *containing* the series, not a series)
    and sort each series by number.
+
+### Manga requests from SenpaiReader, approved on Telegram
+
+**Set up, once** (Settings → *SenpaiReader*, needs *Manage settings*):
+
+1. **Token for SenpaiReader** — *Genera nuovo token*, copy it into SenpaiReader. It is shown once
+   (the panel keeps only its SHA-256) and can be revoked or replaced there.
+2. **Telegram bot** — in Telegram, talk to **@BotFather**, `/newbot`, copy the token it gives you.
+   Send any message to your new bot (a bot cannot write first), then find your own numeric chat id
+   (for example with **@userinfobot**). Paste both, *Salva* — the token is checked with Telegram
+   before it is stored — then *Invia una prova*.
+
+The bot token is a secret: stored in `panel.db`, never returned by the API, scrubbed from every
+log line. Clicks are read by **long polling** (`getUpdates`), so nothing has to reach the panel
+from outside: it works on a Raspberry Pi behind NAT. Only clicks from that chat id, by that user,
+are accepted; any other is answered "Non autorizzato" and logged. Do not set a webhook on the bot:
+Telegram then refuses long polling.
+
+**What happens:**
+
+1. SenpaiReader files a request (`searching`). The panel searches MangaWorld: no result →
+   `not_found`, with an informative message on Telegram. A series already in the Manga library →
+   `completed` at once, nobody asked.
+2. Otherwise, up to 3 candidates, each with year, state, volumes, chapters (and how many are not
+   in a volume yet), its MangaWorld link and a **measured** size estimate: the page lists of 5
+   chapters spread over the series (start, middle, end), 3 images of each measured with `HEAD`,
+   one request at a time, under a 60 s deadline — "≈ 6,1 GB, stima su 5 capitoli", or "dimensione
+   non disponibile". Plus the free space where the library is. The request is `pending`.
+3. **Approva *n*** → `approved`, then `downloading`: every volume as a volume file and every chapter
+   not yet in a volume as a chapter file, in **CBZ** whatever Settings say (covers and chapter
+   bookmarks exist for CBZ), into the Manga library, folder `series_folder(title)`. What is already
+   on disk is skipped. It is one batch on the Downloads page, with the usual notifications.
+   When the batch ends: `completed`, or `failed` with the reason. **Rifiuta** → `denied`.
+4. A second click, or a click on a request already decided or withdrawn, does nothing. The message
+   is edited with the outcome and loses its buttons; a request SenpaiReader withdraws before the
+   decision is edited the same way.
+
+Without a bot configured, requests wait in `pending`; their messages go out once one is set.
+After a restart, searches resume; a download that was running cannot (jobs live in memory) and
+the request fails with a message saying so.
+
+**The API SenpaiReader calls** (`Authorization: Bearer <token>`, no session, no CSRF):
+
+| Call | Answer |
+|---|---|
+| `POST /api/integrations/senpai/requests` `{ref, query, requested_by}` | `202 {id, status}`. Same `ref`, same request. `query` 2–80 characters; `requested_by` is only a label. |
+| `GET /api/integrations/senpai/requests?ids=a,b,c` | `{items: [{id, ref, status, title, url, folder, message}]}`, unknown ids left out. |
+| `DELETE /api/integrations/senpai/requests/{id}` | `204` withdrawn (or already), `409` once decided, `404` unknown. |
+
+`status` is one of `searching`, `pending`, `approved`, `downloading`, `completed`, `not_found`,
+`denied`, `failed`, `cancelled`; `folder` is the series folder's name, set from `approved` on;
+`message` is a short text for the user. A missing, wrong or revoked token is `401`.
 
 ---
 
@@ -744,6 +800,31 @@ direction), which Komga and Kavita read for sorting and metadata. A chapter miss
 fails instead of being packed: a book with a hole in it opens fine and is wrong. Jellyfin is not a
 good manga reader; point Komga or Kavita at this folder instead, and a download hook can ask it to
 scan when a chapter lands.
+
+Inside a volume the pages are named by position (`001-001.jpg`, `002-001.jpg`…), so the volume's
+`ComicInfo.xml` also lists where each chapter starts, with its real number, in the standard
+`<Pages>` element: `<Page Image="0" Bookmark="Capitolo 27"/>`, `<Page Image="25" Bookmark="Capitolo
+28"/>`… (`Image` is the 0-based index of the chapter's first page; a chapter without a number is
+bookmarked with its label). Readers that understand it show chapters 27, 28 instead of 1, 2. For
+volumes downloaded before this, press **Capitoli** on the title's page: it rewrites only the
+`ComicInfo.xml` of each CBZ/ZIP volume, copying every page as it is, using the volume's chapter
+manifest and its page prefixes; a volume whose pages do not match its manifest is skipped, not
+guessed at (`POST /api/manga/title/{id}/{slug}/bookmarks`).
+
+Covers are saved beside the books, so a reader does not take the first page of chapter 1 for one:
+the series poster as `cover.jpg` in the series folder, and each volume's own cover as
+`Title - Vol. 007.jpg` in the same folder — next to `Title - Vol. 007.cbz` in volume mode, and in
+chapter mode as soon as the first chapter of volume 7 arrives (once per volume; readers that group
+chapters by their ComicInfo `<Volume>` take it as that volume's cover). CBZ and ZIP only: a PDF
+reader reads the cover from the PDF. Covers land before the book does, as JPEG or PNG (anything
+else is converted to JPEG). An image already in the folder (`cover`, `folder`, `poster` or
+`copertina`, any case, or the volume's own name) is never replaced, so one put there by hand
+stays; delete it to get the source's again. A cover that cannot be fetched is a warning in the
+log, never a failed download. The newest volume often has no cover on the source yet.
+
+For a series downloaded before covers were saved, open it on the Manga page and press
+**Copertine**: it saves `cover.jpg` and the covers of the volumes that have at least one CBZ/ZIP
+in the folder, without downloading any chapter again (`POST /api/manga/title/{id}/{slug}/covers`).
 
 ---
 

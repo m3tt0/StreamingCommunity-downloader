@@ -49,7 +49,8 @@ TITLE = """<html><head><meta property=og:site_name content=MangaWorld></head><bo
  </div>
 </div>
 <div id="noidungm">Monkey D. Rufy è un pirata.</div>
-<div class="volume-element"><p class="volume-name">Volume 2</p>
+<div class="volume-element"><p class="volume-name d-inline"><i class="far fa-file-image mr-2" id="volume-image-1"
+ data-volume-image="&lt;img src=https://cdn.mangaworld.mx/volumes/v2.jpg?1605911579144 class=&quot;img-fluid volume-thumb&quot; /&gt;"></i>Volume 2</p>
  <div class="volume-chapters">
   <div class="chapter"><a class="chap" href="https://www.mangaworld.mx/manga/1708/one-piece/read/000000000000000000000003">
    <span>Capitolo 10.5</span><i class="chap-date">02 Gennaio 2021</i></a></div>
@@ -754,7 +755,7 @@ NEW_TITLE = """<html><body><main>
    <li class="ch-row"><a class="ch" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi/read/00000000000000000000000b">
     <span class="ch-label"><span class="ch-name">Capitolo 108.5</span></span><span class="ch-date">06 Ottobre 2020</span></a>
     <button class="ch-read" aria-label="Capitolo 108.5 letto"></button></li></ul></div>
- <div class="volume"><div class="volume-row"><button class="volume-head"><span class="volume-name">Volume 01</span></button></div>
+ <div class="volume"><div class="volume-row"><button class="volume-head"><img alt="" data-cover="https://cdn.mangaworld.me/volumes/v1.jpg?1601941915710" src="/thumbs/card/volumes/v1.jpg" width="30"><span class="volume-name">Volume 01</span></button></div>
   <ul class="ch-list volume-chapters">
    <li class="ch-row"><a class="ch" href="https://www.mangaworld.me/manga/941/hagane-no-renkinjutsushi/read/00000000000000000000000a">
     <span class="ch-label"><span class="ch-name">Capitolo 01</span></span><span class="ch-date">06 Ottobre 2020</span></a></li></ul></div>
@@ -840,3 +841,562 @@ def test_rebuilt_front_page_sections_become_shelves(rebuilt):
     latest = shelves["latest"]["items"]
     assert latest[0]["note"] == "Capitolo 18"       # the long label, not "CapitoloCap."
     assert latest[1]["poster"] is None              # a site-relative thumbnail is not a URL
+
+
+# ── Covers beside the books ───────────────────────────────────────────────────
+#
+# The contract is the reader's (SenpaiReader, and Kavita/Jellyfin likewise):
+# ``cover.jpg`` in the series folder, ``<book stem>.jpg`` beside a CBZ/ZIP,
+# JPEG or PNG only, dot-prefixed files ignored.
+
+def _image_bytes(fmt):
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (4, 6), (10, 20, 200)).save(out, fmt)
+    return out.getvalue()
+
+
+class CoverSession(FakeSession):
+    """Pages as FakeSession; covers (``/mangas/``, ``/volumes/``) as real images,
+    or whatever ``covers`` says for that URL: bytes, or an exception to raise."""
+
+    def __init__(self, covers=None, fmt="JPEG", log=None):
+        super().__init__()
+        self.covers, self.fmt, self.log = covers or {}, fmt, log if log is not None else []
+
+    def get(self, url, timeout=None):
+        if "/mangas/" not in url and "/volumes/" not in url:
+            return super().get(url, timeout)
+        self.log.append(url)
+        found = self.covers.get(url, _image_bytes(self.fmt))
+        if isinstance(found, Exception):
+            raise found
+        return Resp(content=found, headers={"content-type": "image/jpeg"})
+
+
+def test_the_title_page_gives_each_volume_its_cover(site):
+    # Old site: the hover markup in data-volume-image. Volume 1 has none here
+    # (on the real pages, the newest volume): simply absent.
+    old = mangaworld.get_manga(1708, "one-piece")
+    assert old["volume_covers"] == {2: "https://cdn.mangaworld.mx/volumes/v2.jpg?1605911579144"}
+
+
+def test_the_rebuilt_title_page_gives_each_volume_its_cover(rebuilt):
+    # data-cover, not the site-relative thumbnail in src.
+    new = mangaworld.get_manga(941, "hagane-no-renkinjutsushi")
+    assert new["volume_covers"] == {1: "https://cdn.mangaworld.me/volumes/v1.jpg?1601941915710"}
+
+
+def test_the_poster_becomes_the_series_cover(site, monkeypatch, tmp_path):
+    # Chapter 0 is in volume 1, which has no cover on the source: the poster only.
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    mangaworld.download_chapter(1708, "one-piece", "000000000000000000000001",
+                                output_dir=str(tmp_path / "lib"), temp_dir=str(tmp_path / "tmp"))
+    folder = tmp_path / "lib" / "One Piece"
+    assert sorted(os.listdir(folder)) == ["One Piece - Cap. 0000.cbz", "cover.jpg"]
+    assert (folder / "cover.jpg").read_bytes() == _image_bytes("JPEG")
+
+
+@pytest.mark.parametrize("mine", ["cover.jpg", "Folder.PNG", "copertina.jpeg"])
+def test_a_cover_already_there_is_never_replaced(mine, site, monkeypatch, tmp_path):
+    folder = tmp_path / "lib" / "One Piece"
+    folder.mkdir(parents=True)
+    (folder / mine).write_bytes(b"chosen by hand")
+    fetched = []
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(log=fetched))
+    mangaworld.download_chapter(1708, "one-piece", "000000000000000000000001",
+                                output_dir=str(tmp_path / "lib"), temp_dir=str(tmp_path / "tmp"))
+    assert (folder / mine).read_bytes() == b"chosen by hand"
+    assert sorted(os.listdir(folder)) == sorted([mine, "One Piece - Cap. 0000.cbz"])
+    assert fetched == []        # not even downloaded
+
+
+def test_a_volume_gets_its_cover_beside_it_before_it_lands(site, monkeypatch, tmp_path):
+    folder = tmp_path / "lib" / "One Piece"
+    folder.mkdir(parents=True)
+    (folder / "One Piece - Cap. 0010.cbz").write_bytes(b"chapter file")
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    sidecar = folder / "One Piece - Vol. 002.jpg"
+    write_book = mangaworld._write_book
+
+    def checked(destination, *args, **kwargs):
+        # The reader rescans when the book appears: the cover must be there first.
+        assert sidecar.is_file() and (folder / "cover.jpg").is_file()
+        return write_book(destination, *args, **kwargs)
+
+    monkeypatch.setattr(mangaworld, "_write_book", checked)
+    mangaworld.download_volume(1708, "one-piece", 2, output_dir=str(tmp_path / "lib"),
+                               temp_dir=str(tmp_path / "tmp"))
+    # The chapter file the volume replaced is gone; the volume's cover is not.
+    assert sorted(os.listdir(folder)) == [
+        "One Piece - Vol. 002.cbz", "One Piece - Vol. 002.jpg", "cover.jpg"]
+    assert sidecar.read_bytes() == _image_bytes("JPEG")
+
+
+def test_a_volume_without_a_cover_or_filed_as_pdf_gets_no_sidecar(site, monkeypatch, tmp_path):
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    lib = tmp_path / "lib"
+    # Volume 1 has no cover on the source.
+    mangaworld.download_volume(1708, "one-piece", 1, output_dir=str(lib),
+                               temp_dir=str(tmp_path / "tmp"))
+    # A PDF reader takes the cover from the PDF: no sidecar, the series cover
+    # still. Real PNG pages here, since the PDF writer reads them.
+    _png(tmp_path / "p.png", mode="RGB")
+
+    class PngPages(CoverSession):
+        def get(self, url, timeout=None):
+            if "/chapters/" in url:
+                return Resp(content=(tmp_path / "p.png").read_bytes(),
+                            headers={"content-type": "image/png"})
+            return super().get(url, timeout)
+
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: PngPages())
+    mangaworld.download_volume(1708, "one-piece", 2, output_dir=str(lib),
+                               temp_dir=str(tmp_path / "tmp"), fmt="pdf")
+    assert sorted(os.listdir(lib / "One Piece")) == [
+        "One Piece - Vol. 001.cbz", "One Piece - Vol. 002.pdf", "cover.jpg"]
+
+
+@pytest.mark.parametrize("failure", [
+    mangaworld.requests.ConnectionError("down"), b"<html>not an image</html>"])
+def test_a_cover_that_fails_never_fails_the_book(failure, site, monkeypatch, tmp_path, caplog):
+    covers = {"https://cdn.mangaworld.mx/mangas/op.jpg": failure,
+              "https://cdn.mangaworld.mx/volumes/v2.jpg?1605911579144": failure}
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(covers=covers))
+    with caplog.at_level("WARNING", logger=mangaworld.__name__):
+        out = mangaworld.download_volume(1708, "one-piece", 2, output_dir=str(tmp_path / "lib"),
+                                         temp_dir=str(tmp_path / "tmp"))
+    assert os.path.isfile(out)
+    # No cover, and no half-written one: nothing dot-prefixed left behind.
+    assert os.listdir(tmp_path / "lib" / "One Piece") == ["One Piece - Vol. 002.cbz"]
+    assert sum("Cover not saved" in r.message for r in caplog.records) == 2
+
+
+def test_a_webp_cover_is_converted_to_jpeg(site, monkeypatch, tmp_path):
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(fmt="WEBP"))
+    mangaworld.download_volume(1708, "one-piece", 2, output_dir=str(tmp_path / "lib"),
+                               temp_dir=str(tmp_path / "tmp"))
+    folder = tmp_path / "lib" / "One Piece"
+    for name in ("cover.jpg", "One Piece - Vol. 002.jpg"):
+        assert (folder / name).read_bytes()[:3] == b"\xff\xd8\xff"
+
+
+def test_a_cover_on_a_foreign_host_is_refused(site, monkeypatch, tmp_path, caplog):
+    manga = dict(mangaworld.get_manga(1708, "one-piece"), poster="https://evil.example/p.jpg")
+    monkeypatch.setattr(mangaworld, "get_manga", lambda *a, **k: manga)
+    fetched = []
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(log=fetched))
+    with caplog.at_level("WARNING", logger=mangaworld.__name__):
+        mangaworld.download_chapter(1708, "one-piece", "000000000000000000000001",
+                                    output_dir=str(tmp_path / "lib"), temp_dir=str(tmp_path / "tmp"))
+    assert fetched == [] and "evil.example" in caplog.text
+    assert not (tmp_path / "lib" / "One Piece" / "cover.jpg").exists()
+
+
+def test_a_title_cannot_put_its_cover_outside_the_library(site, monkeypatch, tmp_path):
+    manga = dict(mangaworld.get_manga(1708, "one-piece"), name="../../escape")
+    monkeypatch.setattr(mangaworld, "get_manga", lambda *a, **k: manga)
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    lib = tmp_path / "deep" / "lib"
+    mangaworld.download_volume(1708, "one-piece", 2, output_dir=str(lib),
+                               temp_dir=str(tmp_path / "tmp"))
+    assert sorted(os.listdir(lib / "escape")) == [
+        "cover.jpg", "escape - Vol. 002.cbz", "escape - Vol. 002.jpg"]
+    assert os.listdir(tmp_path / "deep") == ["lib"]       # nothing beside the library
+
+
+# ── Volume covers in chapter mode, and completing an old download ─────────────
+
+VOL3 = "https://cdn.mangaworld.mx/volumes/v3.jpg?1"
+
+
+def _in_volume_3(monkeypatch, cover=VOL3):
+    """One Piece as the fixture has it, with chapters 10 and 10.5 in volume 3
+    and that volume's cover (or none)."""
+    base = mangaworld.get_manga(1708, "one-piece")
+    manga = dict(base, volume_covers={3: cover} if cover else {}, chapters=[
+        dict(c, volume=3) if c["volume"] == 2 else c for c in base["chapters"]])
+    monkeypatch.setattr(mangaworld, "get_manga", lambda *a, **k: manga)
+    return manga
+
+
+def _chapter(chapter_id, tmp_path, **kwargs):
+    return mangaworld.download_chapter(1708, "one-piece", chapter_id,
+                                       output_dir=str(tmp_path / "lib"),
+                                       temp_dir=str(tmp_path / "tmp"), **kwargs)
+
+
+def test_a_chapter_saves_its_volumes_cover_once(site, monkeypatch, tmp_path):
+    _in_volume_3(monkeypatch)
+    fetched = []
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(log=fetched))
+    folder = tmp_path / "lib" / "One Piece"
+    sidecar = folder / "One Piece - Vol. 003.jpg"
+    write_book = mangaworld._write_book
+
+    def checked(destination, *args, **kwargs):
+        assert sidecar.is_file()       # before the chapter lands, as for a volume
+        return write_book(destination, *args, **kwargs)
+
+    monkeypatch.setattr(mangaworld, "_write_book", checked)
+    _chapter("000000000000000000000002", tmp_path)
+    assert sorted(os.listdir(folder)) == [
+        "One Piece - Cap. 0010.cbz", "One Piece - Vol. 003.jpg", "cover.jpg"]
+    assert fetched.count(VOL3) == 1
+    # The second chapter of the same volume finds it there and fetches nothing.
+    _chapter("000000000000000000000003", tmp_path)
+    assert fetched.count(VOL3) == 1 and len(fetched) == 2
+    assert sorted(os.listdir(folder)) == [
+        "One Piece - Cap. 0010.5.cbz", "One Piece - Cap. 0010.cbz",
+        "One Piece - Vol. 003.jpg", "cover.jpg"]
+
+
+def test_chapters_of_one_volume_side_by_side_fetch_its_cover_once(site, monkeypatch, tmp_path):
+    manga = _in_volume_3(monkeypatch)
+    started, release, fetched = threading.Event(), threading.Event(), []
+
+    class SlowCover(CoverSession):
+        def get(self, url, timeout=None):
+            if url == VOL3:
+                started.set()
+                release.wait(5)
+            return super().get(url, timeout)
+
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: SlowCover(log=fetched))
+    folder = str(tmp_path / "lib" / "One Piece")
+    first = threading.Thread(target=mangaworld._save_covers, args=(manga, folder, [3]))
+    first.start()
+    assert started.wait(5)
+    # The first job is mid-fetch: the second sees it claimed and moves on.
+    assert mangaworld._save_covers(manga, folder, [3]) == []
+    release.set()
+    first.join(5)
+    assert fetched.count(VOL3) == 1
+    assert os.path.isfile(os.path.join(folder, "One Piece - Vol. 003.jpg"))
+
+
+def test_a_chapter_in_no_volume_saves_no_volume_image(site, monkeypatch, tmp_path):
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    out = mangaworld.download_chapter(3294, "nami-vs-kalifa", "649af99e8e54383f7f49f1ff",
+                                      output_dir=str(tmp_path / "lib"),
+                                      temp_dir=str(tmp_path / "tmp"))
+    # A oneshot: no volume, and this title page has no poster either.
+    assert os.listdir(os.path.dirname(out)) == ["Nami VS Kalifa - Oneshot.cbz"]
+
+
+def test_a_volume_without_a_cover_on_the_source_saves_none(site, monkeypatch, tmp_path):
+    _in_volume_3(monkeypatch, cover=None)
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    _chapter("000000000000000000000002", tmp_path)
+    assert sorted(os.listdir(tmp_path / "lib" / "One Piece")) == [
+        "One Piece - Cap. 0010.cbz", "cover.jpg"]
+
+
+def test_a_pdf_chapter_saves_no_volume_image(site, monkeypatch, tmp_path):
+    _in_volume_3(monkeypatch)
+    _png(tmp_path / "p.png", mode="RGB")
+
+    class PngPages(CoverSession):
+        def get(self, url, timeout=None):
+            if "/chapters/" in url:
+                return Resp(content=(tmp_path / "p.png").read_bytes(),
+                            headers={"content-type": "image/png"})
+            return super().get(url, timeout)
+
+    fetched = []
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: PngPages(log=fetched))
+    _chapter("000000000000000000000002", tmp_path, fmt="pdf")
+    assert sorted(os.listdir(tmp_path / "lib" / "One Piece")) == [
+        "One Piece - Cap. 0010.pdf", "cover.jpg"]
+    assert VOL3 not in fetched
+
+
+def test_completing_an_old_download_saves_only_the_covers_of_volumes_on_disk(
+        site, monkeypatch, tmp_path):
+    manga = _in_volume_3(monkeypatch)
+    manga["volume_covers"][1] = "https://cdn.mangaworld.mx/volumes/v1.jpg?1"
+    folder = tmp_path / "lib" / "One Piece"
+    folder.mkdir(parents=True)
+    # Downloaded before covers existed: one chapter of volume 3, nothing of 1.
+    (folder / "One Piece - Cap. 0010.5.cbz").write_bytes(b"old chapter")
+    (folder / ".One Piece - Cap. 0000.cbz.part").write_bytes(b"half a chapter of volume 1")
+    fetched = []
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(log=fetched))
+
+    result = mangaworld.complete_covers(str(tmp_path / "lib"), manga)
+    assert result == {"saved": ["One Piece - Vol. 003.jpg", "cover.jpg"], "books": 1,
+                      "volumes": [3], "uncovered": []}
+    assert sorted(fetched) == sorted([VOL3, "https://cdn.mangaworld.mx/mangas/op.jpg"])
+    # Nothing re-downloaded, nothing for volume 1.
+    assert (folder / "One Piece - Cap. 0010.5.cbz").read_bytes() == b"old chapter"
+    # Run again: everything is there, nothing fetched.
+    assert mangaworld.complete_covers(str(tmp_path / "lib"), manga)["saved"] == []
+    assert len(fetched) == 2
+
+
+def test_completing_counts_a_volume_file_and_ignores_a_pdf_one(site, monkeypatch, tmp_path):
+    manga = _in_volume_3(monkeypatch)
+    manga["volume_covers"][1] = "https://cdn.mangaworld.mx/volumes/v1.jpg?1"
+    folder = tmp_path / "lib" / "One Piece"
+    folder.mkdir(parents=True)
+    (folder / "One Piece - Vol. 001.zip").write_bytes(b"volume 1")
+    (folder / "One Piece - Vol. 003.pdf").write_bytes(b"volume 3, as PDF")
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    result = mangaworld.complete_covers(str(tmp_path / "lib"), manga)
+    assert result["saved"] == ["One Piece - Vol. 001.jpg", "cover.jpg"]
+    assert result["volumes"] == [1] and result["books"] == 2
+
+
+def test_completing_a_series_not_in_the_library_does_nothing(site, monkeypatch, tmp_path):
+    fetched = []
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession(log=fetched))
+    manga = mangaworld.get_manga(1708, "one-piece")
+    assert mangaworld.complete_covers(str(tmp_path / "lib"), manga)["books"] == 0
+    assert fetched == [] and not (tmp_path / "lib").exists()
+
+
+def test_the_covers_route_completes_a_series_in_the_library(downloader, site, monkeypatch,
+                                                            tmp_path):
+    monkeypatch.setattr("app.routers.manga._get_library_path", lambda kind: str(tmp_path / "lib"))
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: CoverSession())
+    r = downloader.post("/api/manga/title/1708/one-piece/covers")
+    assert r.status_code == 409          # nothing of it in the library yet
+    folder = tmp_path / "lib" / "One Piece"
+    folder.mkdir(parents=True)
+    (folder / "One Piece - Cap. 0010.cbz").write_bytes(b"chapter of volume 2")
+    r = downloader.post("/api/manga/title/1708/one-piece/covers")
+    assert r.status_code == 200
+    assert r.json()["saved"] == ["One Piece - Vol. 002.jpg", "cover.jpg"]
+
+
+def test_the_covers_route_needs_the_download_permission(client, site):
+    from app.auth import permissions
+
+    user = make_user("reader", "jf-reader", int(permissions.Permission.REQUEST))
+    session_for(client, user.id)
+    assert client.post("/api/manga/title/1708/one-piece/covers").status_code == 403
+    assert not site
+
+
+# ── Chapter bookmarks inside volumes ──────────────────────────────────────────
+#
+# The reader's contract: ComicInfo <Pages> after <Notes>, one <Page> per chapter
+# start, Image = 0-based index among the archive's images (ComicInfo.xml not
+# counted), Bookmark = "Capitolo <number>" or the label.
+
+from xml.etree import ElementTree  # noqa: E402
+
+SAGA_ID, SAGA_SLUG = 77, "saga"
+
+
+def _saga(chapters, volume=5):
+    """A title whose ``volume`` holds ``chapters``: (id, number, label)."""
+    return {"id": SAGA_ID, "slug": SAGA_SLUG, "source": "mangaworld", "name": "Saga",
+            "poster": None, "volume_covers": {}, "plot": None, "kind": None, "status": None,
+            "author": None, "artist": None, "genres": [], "year": None,
+            "url": "https://www.mangaworld.mx/manga/77/saga/",
+            "chapters": [{"id": i, "number": n, "label": l, "volume": volume, "date": None}
+                         for i, n, l in chapters]}
+
+
+CH27, CH28, CH285 = "a" * 24, "b" * 24, "c" * 24
+SAGA = [(CH27, "027", "Capitolo 027"), (CH28, "28", "Capitolo 28"), (CH285, "28.5", "Capitolo 28.5")]
+
+
+def _serve(monkeypatch, manga, pages_per_chapter):
+    """``get_manga`` answers ``manga``; each chapter has that many pages
+    (0 for none, an exception to fail it)."""
+    monkeypatch.setattr(mangaworld, "get_manga", lambda *a, **k: manga)
+
+    def pages(manga_id, slug, chapter_id):
+        count = pages_per_chapter[chapter_id]
+        if isinstance(count, Exception):
+            raise count
+        return [f"https://cdn.mangaworld.mx/chapters/{chapter_id}/{n}.png" for n in range(1, count + 1)]
+
+    monkeypatch.setattr(mangaworld, "chapter_pages", pages)
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: FakeSession())
+
+
+def _volume(tmp_path, volume=5, **kwargs):
+    return mangaworld.download_volume(SAGA_ID, SAGA_SLUG, volume, output_dir=str(tmp_path / "lib"),
+                                      temp_dir=str(tmp_path / "tmp"), **kwargs)
+
+
+def _bookmarks(path):
+    with zipfile.ZipFile(path) as archive:
+        root = ElementTree.fromstring(archive.read("ComicInfo.xml"))
+        images = [n for n in archive.namelist() if n != "ComicInfo.xml"]
+    pages = root.find("Pages")
+    marks = [(int(p.get("Image")), p.get("Bookmark")) for p in pages] if pages is not None else []
+    return root, images, marks
+
+
+@pytest.mark.parametrize("number,label,expected", [
+    ("027", "x", "Capitolo 27"), ("00", "x", "Capitolo 0"), ("12.5", "x", "Capitolo 12.5"),
+    ("0010.50", "x", "Capitolo 10.50"), (None, "Oneshot", "Oneshot"),
+])
+def test_a_chapter_bookmark_is_its_real_number(number, label, expected):
+    assert mangaworld.chapter_bookmark({"id": "x", "number": number, "label": label}) == expected
+
+
+def test_a_volume_bookmarks_each_chapter_at_its_first_page(monkeypatch, tmp_path):
+    _serve(monkeypatch, _saga(SAGA), {CH27: 2, CH28: 3, CH285: 1})
+    out = _volume(tmp_path)
+    root, images, marks = _bookmarks(out)
+    assert marks == [(0, "Capitolo 27"), (2, "Capitolo 28"), (5, "Capitolo 28.5")]
+    # Strictly increasing, inside the book, and last in the schema's order.
+    assert all(a < b for (a, _), (b, _) in zip(marks, marks[1:]))
+    assert all(i < len(images) for i, _ in marks) and root.find("PageCount").text == "6"
+    assert [child.tag for child in root][-2:] == ["Notes", "Pages"]
+    # The page names are what they always were: position prefixes, not numbers.
+    assert images == ["001-001.png", "001-002.png", "002-001.png", "002-002.png", "002-003.png",
+                      "003-001.png"]
+
+
+def test_a_chapter_with_no_pages_leaves_no_bookmark_and_no_gap(monkeypatch, tmp_path):
+    _serve(monkeypatch, _saga(SAGA), {CH27: 2, CH28: 0, CH285: 3})
+    folder = tmp_path / "lib" / "Saga"
+    folder.mkdir(parents=True)
+    (folder / "Saga - Cap. 0028.cbz").write_bytes(b"not in the volume: stays")
+    out = _volume(tmp_path)
+    _, images, marks = _bookmarks(out)
+    assert marks == [(0, "Capitolo 27"), (2, "Capitolo 28.5")]
+    assert images == ["001-001.png", "001-002.png", "002-001.png", "002-002.png", "002-003.png"]
+    assert mangaworld._manifest(out) == {CH27, CH285}
+    assert (folder / "Saga - Cap. 0028.cbz").read_bytes() == b"not in the volume: stays"
+
+
+def test_a_failed_chapter_fails_the_volume_and_writes_nothing(monkeypatch, tmp_path):
+    _serve(monkeypatch, _saga(SAGA), {CH27: 2, CH28: RuntimeError("Il capitolo non ha pagine"),
+                                      CH285: 1})
+    with pytest.raises(RuntimeError, match="non ha pagine"):
+        _volume(tmp_path)
+    assert not (tmp_path / "lib").exists()
+
+
+def test_bookmark_text_is_escaped(monkeypatch, tmp_path):
+    odd = 'Extra "Tom & <Jerry>"'
+    _serve(monkeypatch, _saga([(CH27, "27", "Capitolo 27"), (CH28, None, odd)]),
+           {CH27: 1, CH28: 2})
+    out = _volume(tmp_path)
+    with zipfile.ZipFile(out) as archive:
+        raw = archive.read("ComicInfo.xml").decode()
+    assert 'Bookmark="Extra &quot;Tom &amp; &lt;Jerry&gt;&quot;"' in raw
+    assert _bookmarks(out)[2] == [(0, "Capitolo 27"), (1, odd)]
+
+
+def test_a_pdf_volume_has_no_comic_info(monkeypatch, tmp_path):
+    _serve(monkeypatch, _saga(SAGA), {CH27: 1, CH28: 1, CH285: 1})
+    _png(tmp_path / "p.png", mode="RGB")
+
+    class PngPages(FakeSession):
+        def get(self, url, timeout=None):
+            return Resp(content=(tmp_path / "p.png").read_bytes(),
+                        headers={"content-type": "image/png"})
+
+    monkeypatch.setattr(mangaworld.requests, "Session", lambda: PngPages())
+    out = _volume(tmp_path, fmt="pdf")
+    assert out.endswith(".pdf") and b"Bookmark" not in open(out, "rb").read()
+
+
+# Completing volumes packed before bookmarks were written.
+
+def _old_volume(folder, volume, manga, groups, manifest, comic_info=None):
+    """A volume as an earlier version packed it: ``groups`` pages per chapter,
+    distinct bytes per page, deflated (to prove compression is kept), a
+    ComicInfo with ``manifest`` and no <Pages>."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{mangaworld.volume_stem(manga['name'], volume)}.cbz"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for ci, count in enumerate(groups, start=1):
+            for pi in range(1, count + 1):
+                archive.writestr(f"{ci:03d}-{pi:03d}.jpg", f"page {volume}/{ci}/{pi}".encode() * 50)
+        archive.writestr("ComicInfo.xml", comic_info if comic_info is not None else
+                         mangaworld._comic_info(manga, {"label": f"Volume {volume}", "volume": volume},
+                                                sum(groups), manifest))
+    return path
+
+
+def _entries(path):
+    with zipfile.ZipFile(path) as archive:
+        return [(i.filename, i.compress_type, archive.read(i)) for i in archive.infolist()
+                if i.filename != "ComicInfo.xml"]
+
+
+def test_completing_adds_bookmarks_and_keeps_every_page_byte_for_byte(monkeypatch, tmp_path):
+    manga = _saga(SAGA, volume=4)
+    folder = tmp_path / "lib" / "Saga"
+    path = _old_volume(folder, 4, manga, [2, 3, 1], [CH27, CH28, CH285])
+    before = _entries(path)
+    with zipfile.ZipFile(path) as archive:
+        old_info = archive.read("ComicInfo.xml").decode()
+
+    result = mangaworld.complete_bookmarks(str(tmp_path / "lib"), manga)
+    assert result == {"volumes": 1, "updated": ["Saga - Vol. 004.cbz"], "ok": [], "skipped": []}
+    assert _entries(path) == before                       # same names, order, compression, bytes
+    root, _, marks = _bookmarks(path)
+    assert marks == [(0, "Capitolo 27"), (2, "Capitolo 28"), (5, "Capitolo 28.5")]
+    with zipfile.ZipFile(path) as archive:
+        new_info = archive.read("ComicInfo.xml").decode()
+    assert new_info.replace(mangaworld._pages_xml(marks), "") == old_info   # only <Pages> added
+    assert os.listdir(folder) == ["Saga - Vol. 004.cbz"]                   # no staging left
+
+    # Run again: already done, untouched.
+    stamp = os.stat(path).st_mtime_ns
+    again = mangaworld.complete_bookmarks(str(tmp_path / "lib"), manga)
+    assert again["ok"] == ["Saga - Vol. 004.cbz"] and not again["updated"]
+    assert os.stat(path).st_mtime_ns == stamp
+
+
+def test_completing_skips_what_it_would_have_to_guess(monkeypatch, tmp_path):
+    chapters = [(f"{n:024x}", str(n), f"Capitolo {n}") for n in range(1, 9)]
+    manga = _saga(chapters)
+    for c in manga["chapters"]:              # two chapters per volume, volumes 1-4
+        c["volume"] = (int(c["number"]) + 1) // 2
+    ids = [c[0] for c in chapters]
+    folder = tmp_path / "lib" / "Saga"
+    _old_volume(folder, 1, manga, [2, 2], ids[0:2])                    # fine
+    _old_volume(folder, 2, manga, [2, 2], ids[2:4] + ["f" * 24])       # 2 groups, 3 ids
+    _old_volume(folder, 3, manga, [2, 2], [],
+                comic_info="<?xml version='1.0'?><ComicInfo><Title>x</Title></ComicInfo>")
+    done = mangaworld._comic_info(manga, {"label": "Volume 4"}, 4, ids[6:8], [(0, "Capitolo 7"),
+                                                                              (2, "Capitolo 8")])
+    _old_volume(folder, 4, manga, [2, 2], ids[6:8], comic_info=done)
+    untouched = {n: _entries(folder / f"Saga - Vol. 00{n}.cbz") for n in (2, 3, 4)}
+    stamps = {n: os.stat(folder / f"Saga - Vol. 00{n}.cbz").st_mtime_ns for n in (2, 3, 4)}
+
+    result = mangaworld.complete_bookmarks(str(tmp_path / "lib"), manga)
+    assert result["updated"] == ["Saga - Vol. 001.cbz"]
+    assert result["ok"] == ["Saga - Vol. 004.cbz"]
+    assert result["skipped"] == [
+        {"file": "Saga - Vol. 002.cbz", "reason": "2 gruppi di pagine per 3 capitoli nel manifest"},
+        {"file": "Saga - Vol. 003.cbz", "reason": "manifest assente"}]
+    for n in (2, 3, 4):
+        assert _entries(folder / f"Saga - Vol. 00{n}.cbz") == untouched[n]
+        assert os.stat(folder / f"Saga - Vol. 00{n}.cbz").st_mtime_ns == stamps[n]
+    assert not [n for n in os.listdir(folder) if n.startswith(".")]
+
+
+def test_the_bookmarks_route_completes_volumes_in_the_library(downloader, monkeypatch, tmp_path):
+    manga = _saga(SAGA, volume=4)
+    monkeypatch.setattr(mangaworld, "get_manga", lambda *a, **k: manga)
+    monkeypatch.setattr("app.routers.manga._get_library_path", lambda kind: str(tmp_path / "lib"))
+    url = f"/api/manga/title/{SAGA_ID}/{SAGA_SLUG}/bookmarks"
+    r = downloader.post(url)
+    assert r.status_code == 409          # no volume of it in the library
+    _old_volume(tmp_path / "lib" / "Saga", 4, manga, [2, 3, 1], [CH27, CH28, CH285])
+    r = downloader.post(url)
+    assert r.status_code == 200 and r.json()["updated"] == ["Saga - Vol. 004.cbz"]
+
+
+def test_the_bookmarks_route_needs_the_download_permission(client, site):
+    from app.auth import permissions
+
+    user = make_user("reader", "jf-reader", int(permissions.Permission.REQUEST))
+    session_for(client, user.id)
+    assert client.post("/api/manga/title/1708/one-piece/bookmarks").status_code == 403
+    assert not site
