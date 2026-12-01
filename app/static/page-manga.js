@@ -102,7 +102,7 @@ function _renderMangaShelves() {
   const covers = [...new Map(shelves.flatMap(s => s.items).filter(i => i.poster)
     .map(i => [i.id, i])).values()].slice(0, 7);
   art.innerHTML = covers
-    .map(i => `<span style="background-image:url('${encodeURI(i.poster)}')"></span>`).join('');
+    .map(i => `<span style="background-image:${escapeHtml(cssUrl(i.poster))}"></span>`).join('');
 }
 
 // ── Search ────────────────────────────────────────────────────────────────────
