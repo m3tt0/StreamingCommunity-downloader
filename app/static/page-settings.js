@@ -847,6 +847,7 @@ async function saveDomain() {
   try {
     const data = await api.put('/api/domain', {domain});
     currentDomain = data.domain; currentVersion = data.version;
+    homeDomainChanged();
     _feedback('domain-feedback', `OK — versione ${data.version}`, 'success');
     const badge = document.getElementById('domain-badge');
     badge.className = 'badge bg-success';

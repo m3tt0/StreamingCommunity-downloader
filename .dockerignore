@@ -19,6 +19,7 @@ docker-compose.yml
 # API key, and root-owned copies in /app trip a non-root `user:` (#28).
 panel.db
 panel.db-*
+panel.db.telegram.lock
 data.json
 data.json.lock
 schedule.json

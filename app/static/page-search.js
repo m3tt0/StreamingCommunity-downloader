@@ -401,13 +401,33 @@ async function showStartPage() {
     // A 409 with no domain configured throws like any other refusal, and
     // lands in the catch below, which leaves the same bare search box.
     const body = await api.get('/api/home', {source}, {signal: _homeAbort.signal});
-    _homeCache[source] = body.shelves || [];
+    // An empty answer is not remembered, for the reason the server does not
+    // cache one either (app/core/home.py): it is a front page that failed to
+    // load — most often a dead domain the panel replaces seconds later — and
+    // keeping it would leave the start page bare until a full reload.
+    const shelves = body.shelves || [];
+    if (shelves.length) _homeCache[source] = shelves;
+    else delete _homeCache[source];
     if (source !== currentSource) return;  // switched away while it was in flight
     renderShelves();
   } catch (e) {
     if (e.name === 'AbortError') return;
     host.innerHTML = '';
   }
+}
+
+// The StreamingCommunity domain changed under this page: recovered by the
+// panel, applied from the banner, or saved in Settings. Shelves read from the
+// old host carry its dead image URLs, so they go; and if the start page is on
+// screen it is drawn again from the new one. AnimeUnity's shelves are another
+// host's and stay.
+function homeDomainChanged() {
+  delete _homeCache.streamingcommunity;
+  if (currentSource !== 'streamingcommunity') return;
+  const shelves = document.getElementById('home-shelves');
+  const input = document.getElementById('search-input');
+  if (!shelves || shelves.style.display === 'none' || (input && input.value.trim())) return;
+  showStartPage();
 }
 
 // The start page's own backdrop: a handful of titles the source is showing

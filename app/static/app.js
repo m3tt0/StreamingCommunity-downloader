@@ -76,15 +76,47 @@ function ensureDomain() {
   return _domainReady;
 }
 
-async function loadDomainStatus() {
+// A dead domain is not the end of the story. The GET that reports it also
+// starts the server's search for the replacement, and with domain_auto_apply
+// on the panel adopts it seconds later — measured: two seconds after the first
+// visitor's page had read the dead one and drawn an empty start page, which
+// then stayed empty until a reload. So a page that saw it dead looks again, a
+// few times and further apart; a recovery slower than that is the next page
+// load's. With auto-apply off the same checks bring up the candidate banner.
+const _DOMAIN_RECHECK_DELAYS = [3000, 6000, 12000, 24000, 48000];
+let _domainRecheckTries = 0;
+let _domainRecheckTimer = null;
+
+function _scheduleDomainRecheck() {
+  if (_domainRecheckTimer || _domainRecheckTries >= _DOMAIN_RECHECK_DELAYS.length) return;
+  const delay = _DOMAIN_RECHECK_DELAYS[_domainRecheckTries++];
+  _domainRecheckTimer = setTimeout(async () => {
+    _domainRecheckTimer = null;
+    await loadDomainStatus({recheck: true});
+    loadDomainCandidate();
+  }, delay);
+}
+
+async function loadDomainStatus({recheck = false} = {}) {
   try {
     const data = await api.get('/api/domain');
+    const before = {domain: currentDomain, version: currentVersion};
     currentDomain = data.domain || '';
     currentVersion = data.version || '';
+    const changed = before.domain !== currentDomain || before.version !== currentVersion;
+    // Not on the first load: then "before" is only the empty initial state.
+    if (changed && (before.domain || before.version)) {
+      homeDomainChanged();
+      // Settings may be open on the dead domain, which is where a visitor is
+      // sent when it is down: a field still showing it invites typing it back.
+      const field = document.getElementById('domain-input');
+      if (field && field.value.trim() === before.domain) field.value = currentDomain;
+    }
     const badge = document.getElementById('domain-badge');
     if (data.valid) {
       badge.className = 'badge bg-success';
       badge.textContent = currentDomain;
+      badge.title = '';
     } else {
       badge.className = 'badge bg-danger';
       // Configured but unreachable is not the same problem as never set: the
@@ -93,8 +125,10 @@ async function loadDomainStatus() {
       badge.title = currentDomain ? `${currentDomain} non risponde: verificalo in Impostazioni` : '';
       // Only when the visitor did not ask for somewhere in particular. This
       // resolves after routing now, and a link to #/files must not be
-      // overruled by a domain check that finished late.
-      if (!parseHash()) openSettings();
+      // overruled by a domain check that finished late. Once: a recheck
+      // must not pull someone back to Settings from wherever they went.
+      if (!recheck && !parseHash()) openSettings();
+      _scheduleDomainRecheck();
     }
   } catch(e) { console.error('loadDomainStatus:', e); }
 }

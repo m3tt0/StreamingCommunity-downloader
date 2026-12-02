@@ -17,6 +17,7 @@ venv/
 panel.db
 panel.db-wal
 panel.db-shm
+panel.db.telegram.lock
 .pytest_cache/
 
 # Runtime config, written by the panel (source domain, libraries, settings).
